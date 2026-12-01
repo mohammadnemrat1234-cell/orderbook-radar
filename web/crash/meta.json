@@ -1,0 +1,62 @@
+{
+ "created": "2026-12-01",
+ "period": "2026-06-01..2026-11-30",
+ "split": "train Jun-Aug / test Sep-Nov",
+ "coins": [
+  "TAO",
+  "LTC",
+  "SUI",
+  "NEAR",
+  "LINK",
+  "TRX",
+  "AVAX",
+  "DOT",
+  "ATOM",
+  "APT",
+  "ARB",
+  "OP",
+  "FIL",
+  "ICP",
+  "RENDER",
+  "FET",
+  "SEI",
+  "TIA",
+  "STX",
+  "HBAR",
+  "ALGO",
+  "EGLD",
+  "XLM",
+  "ETC",
+  "BCH",
+  "IMX",
+  "GRT",
+  "WLD"
+ ],
+ "coins_source": "halal check of user site /api/inspect_coin (assumed = latest permitted list)",
+ "data": "Binance USDT-M futures 5m candles (data.binance.vision); spot not used; one position per coin; hourly checks",
+ "rules": {
+  "drop24_min": 7,
+  "buy_below_pct": 3,
+  "order_valid_h": 24,
+  "no_chasing": true,
+  "target_pct": 3,
+  "stop_pct": 5,
+  "fee_round_trip_pct": 0.2
+ },
+ "stress": "fill only if trade-through 0.1% and fee 0.25%: train avg +0.288% n=195, test +0.576% n=276",
+ "portfolio": "10 slots x 10% equity, compounding: 100 -> 119.8, 94 signals skipped (full), max realized DD 10.3%",
+ "caveats": [
+  "futures candles as price proxy",
+  "limit fills assumed on touch (stress test covers trade-through)",
+  "crashes are correlated: up to 22 trades at once",
+  "July had only 14 trades; Nov slightly negative",
+  "liquidation-line placement added no value vs random levels (tested separately)"
+ ],
+ "next_ideas": [
+  "extend to 12 months",
+  "dynamic target to pre-crash price",
+  "scale-in 2 levels (-3%,-6%)",
+  "filter by market-wide crash count",
+  "compare spot candles"
+ ]
+}

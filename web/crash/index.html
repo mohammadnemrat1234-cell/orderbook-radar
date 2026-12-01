@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>استراتيجية الانهيار</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: clinical trading-desk memo, finding first
+   IDEA: a seismograph strip — crashes are the shocks, the trades are the rebounds
+   PICTURE: monthly profit bars + the robustness grid (drop x target) heat table
+   COLOUR and TYPE: steel panel, black ink, alarm red for losses, deep green for gains; IBM Plex Sans Arabic
+   LAYOUT: headline + 4 readouts, chart beside rules, grid, coins, trade log */
+:root{color-scheme:light dark;--bg:light-dark(#d5dbe0,#16191c);--panel:light-dark(#eef1f3,#1f2327);--ink:light-dark(#0b0d0f,#eef1f3);--mut:light-dark(#4b545c,#9aa4ad);--red:#e8251a;--grn:light-dark(#0f7a3d,#3ccf7a);--line:light-dark(#b9c1c8,#30363c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "IBM Plex Sans Arabic",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(20px,4vw,48px) max(5vw,16px);max-width:1240px;margin:0 auto}
+h1{font-size:clamp(28px,4.5vw,46px);line-height:1.1;margin:0 0 10px;text-wrap:balance}
+h2{font-size:22px;margin:0 0 12px}
+.lead{color:var(--mut);max-width:70ch;margin:0}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:20px}
+.k{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.k b{display:block;font-size:clamp(24px,3.4vw,32px);line-height:1.1}
+.k span{color:var(--mut);font-size:14px}
+.two{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:16px;align-items:start}
+@media(max-width:800px){.two{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+.fig{position:relative;height:260px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+ol{margin:0;padding-inline-start:20px}li{margin:4px 0}
+.pos{color:var(--grn)}.neg{color:var(--red)}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:start;white-space:nowrap}
+td.n{text-align:left;font-variant-numeric:tabular-nums;direction:ltr}
+.scroll{overflow-x:auto}
+.heat td{text-align:center;font-variant-numeric:tabular-nums;direction:ltr;border:1px solid var(--line)}
+.chosen{outline:3px solid var(--ink);outline-offset:-3px;font-weight:700}
+.ctl{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+select,input{font:16px inherit;padding:8px 10px;min-height:44px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.note{font-size:14px;color:var(--mut)}
+details{margin-top:8px}summary{cursor:pointer;min-height:32px}
+.bars .r{display:grid;grid-template-columns:5em minmax(0,1fr) 4.5em;gap:8px;align-items:center;font-size:14px;margin:3px 0}
+.bars .t{height:14px;position:relative}.bars .t i{position:absolute;top:0;height:100%;border-radius:3px}
+</style>
+</head>
+<body>
+<section class="band">
+  <h1>استراتيجية الانهيار: شراء النزلة الإضافية بعد هبوط 7% خلال 24 ساعة</h1>
+  <p class="lead">اختبار على 28 عملة من القائمة الحلال لمدة 6 شهور (حزيران–تشرين الثاني 2026). القواعد اختيرت من أول 3 شهور فقط، وبعدين فُحصت على آخر 3 شهور ما شافها الاختبار.</p>
+  <div class="kpis" id="kpis"></div>
+</section>
+
+<section class="band two">
+  <div class="card">
+    <h2>الربح الشهري (مجموع % الصفقات بعد الرسوم)</h2>
+    <div class="fig"><svg id="mchart" role="img" aria-label="ربح كل شهر"></svg></div>
+    <p class="note" id="mnote"></p>
+  </div>
+  <div class="card">
+    <h2>القواعد</h2>
+    <ol>
+      <li>كل ساعة: إذا العملة نازلة <b>7% أو أكثر</b> خلال آخر 24 ساعة.</li>
+      <li>حط أمر شراء ثابت <b>3% تحت السعر</b>. ما بنلحق السعر، والأمر صالح 24 ساعة.</li>
+      <li>إذا تنفذ: هدف <b>‎+3%</b> ووقف <b>‎−5%</b> من سعر الشراء.</li>
+      <li>صفقة وحدة لكل عملة بنفس الوقت. رسوم ‎0.2% ذهاب وإياب.</li>
+    </ol>
+    <p class="note" id="stress"></p>
+  </div>
+</section>
+
+<section class="band">
+  <div class="card">
+    <h2>هل النتيجة صدفة؟ شبكة كل التركيبات (متوسط % لكل صفقة)</h2>
+    <div class="ctl">
+      <label>الهبوط خلال 24س <select id="gD"><option>3</option><option>5</option><option selected>7</option><option>10</option></select></label>
+      <label>الشراء تحت السعر <select id="gX"><option>0</option><option>1</option><option>2</option><option selected>3</option></select></label>
+    </div>
+    <div class="scroll"><table class="heat" id="heat"></table></div>
+    <p class="note">كل خانة: فترة التدريب ← فترة الاختبار. المهم إنه المنطقة حوالين القاعدة المختارة (المحددة بإطار) تكون موجبة بالفترتين، مش خانة وحدة محظوظة.</p>
+  </div>
+</section>
+
+<section class="band two">
+  <div class="card">
+    <h2>حسب العملة</h2>
+    <div class="bars" id="coins"></div>
+  </div>
+  <div class="card">
+    <h2>تحفظات لازم تنعرف</h2>
+    <ul id="cav"></ul>
+    <h2 style="margin-top:16px">أفكار للتحسين الجاي</h2>
+    <ul id="next"></ul>
+  </div>
+</section>
+
+<section class="band">
+  <div class="card">
+    <h2>سجل الصفقات</h2>
+    <div class="ctl">
+      <select id="fc"><option value="">كل العملات</option></select>
+      <select id="fr"><option value="">كل النتائج</option><option value="w">رابحة</option><option value="l">خاسرة</option></select>
+    </div>
+    <div class="scroll"><table id="log"></table></div>
+    <p class="note" id="lognote"></p>
+  </div>
+</section>
+
+<script>
+{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const f2=(v,d=2)=>(v>0?'+':'')+Number(v).toFixed(d);
+const cls=v=>v>0?'pos':(v<0?'neg':'');
+const day=t=>new Date(t*1000).toISOString().slice(0,16).replace('T',' ');
+let TR=[],GRID=[],META={};
+
+function kpis(){
+  const v=TR.map(t=>t.pnl), n=v.length, w=v.filter(x=>x>0).length;
+  const sum=v.reduce((a,b)=>a+b,0);
+  const g=GRID.find(r=>r.D==7&&r.X==3&&r.T==3&&r.S==5);
+  const items=[
+    [n,'صفقة خلال 6 شهور'],
+    [(100*w/n).toFixed(0)+'%','نسبة الفوز'],
+    [f2(sum/n)+'%','متوسط الصفقة بعد الرسوم'],
+    ['+19.8%','محفظة 10 خانات × 10% (أقصى تراجع 10.3%)']];
+  document.getElementById('kpis').innerHTML=items.map(([a,b])=>`<div class="k"><b>${esc(a)}</b><span>${esc(b)}</span></div>`).join('');
+  document.getElementById('stress').textContent=`تدريب: ${f2(g.train.avg)}% على ${g.train.n} صفقة | اختبار: ${f2(g.test.avg)}% على ${g.test.n} صفقة. اختبار ضغط (تنفيذ فقط إذا السعر اخترق المستوى 0.1% + رسوم 0.25%): ما زالت موجبة بالفترتين.`;
+}
+
+function months(){
+  const M={};TR.forEach(t=>{const k=new Date(t.fill*1000).toISOString().slice(0,7);(M[k]=M[k]||[]).push(t.pnl)});
+  const ks=Object.keys(M).sort(), vals=ks.map(k=>M[k].reduce((a,b)=>a+b,0));
+  const s=document.getElementById('mchart');
+  const draw=()=>{const W=s.clientWidth,H=s.clientHeight,pad=28,mx=Math.max(...vals.map(Math.abs))*1.15,bw=(W-pad*2)/ks.length;
+    const y=v=>H/2-(v/mx)*(H/2-pad);
+    s.innerHTML=`<line x1="0" x2="${W}" y1="${y(0)}" y2="${y(0)}" stroke="currentColor" opacity=".35"/>`+
+    ks.map((k,i)=>{const v=vals[i],x=pad+i*bw+bw*.18,w=bw*.64,top=Math.min(y(v),y(0)),h=Math.abs(y(v)-y(0));
+      const col=v>=0?'var(--grn)':'var(--red)';
+      const ly=v>=0?top-6:top+h+16;
+      return `<rect x="${x}" y="${top}" width="${w}" height="${Math.max(h,1)}" fill="${col}" rx="3"/>
+      <text x="${x+w/2}" y="${ly}" text-anchor="middle" font-size="13" fill="currentColor">${f2(v,0)}%</text>
+      <text x="${x+w/2}" y="${H-6}" text-anchor="middle" font-size="12" fill="currentColor" opacity=".7">${k.slice(5)}/${M[k].length}</text>`}).join('');};
+  const ro=new ResizeObserver(draw);ro.observe(s);
+  document.getElementById('mnote').textContent='تحت كل عمود: الشهر/عدد الصفقات. الصفقات بتتجمع بأيام الانهيار، فتموز كان فيه 14 صفقة بس.';
+}
+
+function heat(){
+  const D=+gD.value,X=+gX.value,Ts=[2,3,4,6],Ss=[3,5,8];
+  const color=v=>v>0?`color-mix(in srgb,var(--grn) ${Math.min(70,15+v*40)}%,transparent)`:`color-mix(in srgb,var(--red) ${Math.min(70,15+(-v)*40)}%,transparent)`;
+  let h='<tr><th>الهدف \\ الوقف</th>'+Ss.map(s=>`<th>‎−${s}%</th>`).join('')+'</tr>';
+  for(const T of Ts){h+=`<tr><th>‎+${T}%</th>`+Ss.map(S=>{const r=GRID.find(g=>g.D==D&&g.X==X&&g.T==T&&g.S==S);
+      if(!r)return'<td>—</td>';const ch=(D==7&&X==3&&T==3&&S==5)?' chosen':'';
+      return `<td class="${ch.trim()}" style="background:${color(r.test.avg)}">${f2(r.train.avg)} ← ${f2(r.test.avg)}<br><small>${r.train.n}/${r.test.n}</small></td>`}).join('')+'</tr>';}
+  document.getElementById('heat').innerHTML=h;
+}
+
+function coins(){
+  const C={};TR.forEach(t=>{(C[t.coin]=C[t.coin]||[]).push(t.pnl)});
+  const rows=Object.entries(C).map(([k,v])=>[k,v.reduce((a,b)=>a+b,0),v.length]).sort((a,b)=>b[1]-a[1]);
+  const mx=Math.max(...rows.map(r=>Math.abs(r[1])));
+  document.getElementById('coins').innerHTML=rows.map(([k,s,n])=>{const w=50*Math.abs(s)/mx;
+    const st=s>=0?`right:50%;width:${w}%;background:var(--grn)`:`left:50%;width:${w}%;background:var(--red)`;
+    return `<div class="r"><span>${esc(k)}</span><div class="t"><i style="${st}"></i></div><span class="${cls(s)}" style="direction:ltr;text-align:left">${f2(s,0)}% /${n}</span></div>`}).join('');
+  const sel=document.getElementById('fc');sel.innerHTML+=rows.map(r=>`<option>${esc(r[0])}</option>`).sort().join('');
+}
+
+function meta(){
+  const ar={'futures candles as price proxy':'استخدمت شموع الفيوتشر كبديل لسعر السبوت.',
+   'limit fills assumed on touch (stress test covers trade-through)':'افترضت تنفيذ الأمر عند لمس السعر (واختبار الضغط غطّى حالة الاختراق).',
+   'crashes are correlated: up to 22 trades at once':'الانهيارات بتيجي مع بعض: وصلنا لـ22 صفقة بنفس الوقت، فلازم حد للخانات.',
+   "July had only 14 trades; Nov slightly negative":'تموز 14 صفقة بس، وتشرين الثاني خسارة بسيطة.',
+   'liquidation-line placement added no value vs random levels (tested separately)':'وضع الأمر على خط التصفيات ما زاد إشي عن مستوى عشوائي (اختبار منفصل).'};
+  const nx={'extend to 12 months':'التوسيع لسنة كاملة','dynamic target to pre-crash price':'هدف متحرك لسعر ما قبل الانهيار','scale-in 2 levels (-3%,-6%)':'شراء على مستويين (‎−3% و‎−6%)','filter by market-wide crash count':'فلتر حسب عدد العملات المنهارة بنفس الوقت','compare spot candles':'المقارنة مع شموع السبوت'};
+  document.getElementById('cav').innerHTML=(META.caveats||[]).map(c=>`<li>${esc(ar[c]||c)}</li>`).join('');
+  document.getElementById('next').innerHTML=(META.next_ideas||[]).map(c=>`<li>${esc(nx[c]||c)}</li>`).join('');
+}
+
+function log(){
+  const c=fc.value,r=fr.value;
+  const L=TR.filter(t=>(!c||t.coin==c)&&(!r||(r=='w'?t.pnl>0:t.pnl<=0))).slice().reverse();
+  document.getElementById('log').innerHTML='<tr><th>العملة</th><th>التنفيذ (UTC)</th><th>هبوط 24س</th><th>شراء</th><th>النتيجة</th><th>المدة (س)</th></tr>'+
+   L.slice(0,300).map(t=>`<tr><td>${esc(t.coin)}</td><td class="n">${day(t.fill)}</td><td class="n">${f2(t.r24,1)}%</td><td class="n">${esc(t.buy)}</td><td class="n ${cls(t.pnl)}">${f2(t.pnl)}%</td><td class="n">${esc(t.hold_h)}</td></tr>`).join('');
+  document.getElementById('lognote').textContent=`${L.length} صفقة${L.length>300?' (معروض آخر 300)':''}.`;
+}
+
+const gD=document.getElementById('gD'),gX=document.getElementById('gX'),fc=document.getElementById('fc'),fr=document.getElementById('fr');
+gD.onchange=heat;gX.onchange=heat;fc.onchange=log;fr.onchange=log;
+Promise.all(['trades.json','grid.json','meta.json'].map(u=>fetch(u).then(r=>r.json()))).then(([a,b,c])=>{
+  TR=a;GRID=b;META=c;kpis();months();heat();coins();meta();log();
+}).catch(e=>{document.getElementById('kpis').textContent='تعذر تحميل البيانات: '+e});
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,30 @@
+# القائمة المباحة (حلال) — عملة بكل سطر. تتحدث تلقائيًا كل 5 دقائق بدون إعادة تشغيل.
+# مؤقتة: العملات اللي اعتمدها فحص موقع البوت بتاريخ 01/12/2026. استبدلها بقائمتك الأخيرة.
+TAO
+LTC
+SUI
+NEAR
+LINK
+TRX
+AVAX
+DOT
+ATOM
+APT
+ARB
+OP
+FIL
+ICP
+RENDER
+FET
+SEI
+TIA
+STX
+HBAR
+ALGO
+EGLD
+XLM
+ETC
+BCH
+IMX
+GRT
+WLD

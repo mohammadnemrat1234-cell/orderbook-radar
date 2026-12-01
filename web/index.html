@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>رادار الأوردر بوك</title>
+<script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+:root{--bg:#070b14;--card:#0f172a;--line:#1e293b;--ink:#e2e8f0;--mut:#94a3b8}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,'Segoe UI',sans-serif;padding:10px}
+.wrap{max-width:1200px;margin:0 auto}
+.top{display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:8px}
+.top h1{font-size:18px;margin:0 0 0 auto;color:#38bdf8}
+select,input,button{font:inherit;font-size:16px;min-height:42px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:#111c33;color:var(--ink)}
+input{width:9em}button{cursor:pointer;font-weight:700}
+.st{font-size:13px;color:var(--mut)}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#ef4444;margin-inline-end:5px}.dot.on{background:#10b981}
+.chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:6px;margin-bottom:8px}
+.chip{flex:none;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:6px 12px;cursor:pointer;font-size:14px;white-space:nowrap}
+.chip.on{border-color:#38bdf8;background:#0c2a44}.chip.cr{border-color:#ef4444}
+.chip small{margin-inline-start:6px;direction:ltr;display:inline-block}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:10px}
+@media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px}
+#chart{height:520px}@media(max-width:600px){#chart{height:440px}}
+.legend{display:grid;gap:6px;font-size:14px}
+.lg{display:grid;grid-template-columns:34px minmax(0,1fr);gap:8px;align-items:center}
+.sw{height:0;border-top:3px solid}.sw.d{border-top-style:dashed}.sw.o{border-top-style:dotted;border-top-width:2px}
+h3{margin:4px 0 8px;font-size:15px;color:#7dd3fc}
+table{width:100%;border-collapse:collapse;font-size:13px}
+td,th{padding:4px 5px;border-bottom:1px solid var(--line);text-align:start;white-space:nowrap}
+td.n{direction:ltr;text-align:left;font-variant-numeric:tabular-nums}
+.tag{padding:1px 7px;border-radius:999px;font-size:12px;font-weight:700;color:#04101f}
+.box{max-height:260px;overflow:auto}
+.note{font-size:12.5px;color:var(--mut);margin:6px 0 0}
+.bar{display:flex;height:12px;border-radius:6px;overflow:hidden;margin:6px 0}.bar i{display:block}
+.pos{color:#34d399}.neg{color:#f87171}
+#crashbox{display:none;margin-top:8px;padding:8px 10px;border:1px solid #ef4444;border-radius:10px;font-size:14px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <h1>رادار الأوردر بوك</h1>
+    <input id="q" list="ql" placeholder="ابحث عن عملة" autocomplete="off"><datalist id="ql"></datalist>
+    <select id="tf"><option value="1m">1m</option><option value="5m">5m</option><option value="15m" selected>15m</option><option value="1h">1h</option></select>
+    <select id="sens"><option value="0">كل الجدران</option><option value="1" selected>الكبيرة</option><option value="2">الكبيرة جدًا</option></select>
+    <button id="stops">الستوبات: ظاهرة</button>
+    <span class="st"><span id="dot" class="dot"></span><span id="status">جاري الاتصال…</span></span>
+  </div>
+  <div class="chips" id="chips"></div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="st" id="head"></div>
+      <div id="chart"></div>
+      <div class="bar" id="imb"></div>
+      <div class="st" id="imbt"></div>
+      <div id="crashbox"></div>
+    </div>
+    <div>
+      <div class="card">
+        <h3>شرح الألوان</h3>
+        <div class="legend">
+          <div class="lg"><span class="sw" style="border-color:#10b981"></span><span><b>جدار شراء حقيقي</b>: ضل ثابت دقيقتين أو أكثر</span></div>
+          <div class="lg"><span class="sw" style="border-color:#ef4444"></span><span><b>جدار بيع حقيقي</b></span></div>
+          <div class="lg"><span class="sw d" style="border-color:#facc15"></span><span><b>جدار جديد</b>: تحت المراقبة</span></div>
+          <div class="lg"><span class="sw d" style="border-color:#c084fc"></span><span><b>كذاب</b>: عاش 30 ثانية أو أكثر وانسحب قبل ما يوصله السعر</span></div>
+          <div class="lg"><span class="sw" style="border-color:#94a3b8"></span><span><b>اتأكل</b>: السعر وصله واتنفذ</span></div>
+          <div class="lg"><span class="sw o" style="border-color:#38bdf8"></span><span><b>ستوبات لونغ متوقعة</b>: تحت قاع سابق (مكان بس)</span></div>
+          <div class="lg"><span class="sw o" style="border-color:#fb923c"></span><span><b>ستوبات شورت متوقعة</b>: فوق قمة سابقة</span></div>
+          <div class="lg"><span class="sw d" style="border-color:#2dd4bf"></span><span><b>استراتيجية الانهيار</b>: شراء/هدف/وقف مقترح (ورقي)</span></div>
+          <div class="lg"><span class="sw o" style="border-color:#f59e0b"></span><span><b>CoinGlass</b>: مستويات التصفية من بوتك (من لحظة جلبها)</span></div>
+        </div>
+        <p class="note">كل خط بيبلّش من لحظة ظهور الأمر. المسجّل شغال 24 ساعة على السيرفر، فالتاريخ محفوظ حتى لو سكّرت الصفحة. الجدار الحقيقي عليه حجمه على المحور.</p>
+      </div>
+      <div class="card" style="margin-top:10px"><h3>الجدران الحالية</h3><div class="box"><table id="walls"></table></div></div>
+      <div class="card" style="margin-top:10px"><h3>آخر الأوامر الكذابة والمأكولة (±2%)</h3><div class="box"><table id="evs"></table></div></div>
+    </div>
+  </div>
+  <p class="note" id="health"></p>
+</div>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt$=v=>v>=1e6?(v/1e6).toFixed(2)+'M$':v>=1e3?(v/1e3).toFixed(0)+'K$':Math.round(v)+'$';
+const age=s=>s<60?Math.round(s)+'ث':s<3600?Math.round(s/60)+'د':(s/3600).toFixed(1)+'س';
+const OFF=-new Date().getTimezoneOffset()*60;           // show local time on the chart
+const TFS={'1m':60,'5m':300,'15m':900,'1h':3600};
+const api=(u,o)=>fetch(u,o).then(r=>r.json());
+let SYM=null,tfSec=900,candles=[],segs=new Map(),showStops=true,cg=null,cgT=0,gen=0;
+try{SYM=localStorage.getItem('rSym');const t=localStorage.getItem('rTf');if(t)$('tf').value=t;}catch(e){}
+
+const chart=LightweightCharts.createChart($('chart'),{layout:{background:{color:'#0f172a'},textColor:'#cbd5e1'},
+  grid:{vertLines:{color:'#1e293b'},horzLines:{color:'#1e293b'}},timeScale:{timeVisible:true,secondsVisible:false},
+  rightPriceScale:{borderColor:'#1e293b'},crosshair:{mode:0}});
+const cs=chart.addCandlestickSeries({upColor:'#10b981',downColor:'#ef4444',wickUpColor:'#10b981',wickDownColor:'#ef4444',borderVisible:false});
+new ResizeObserver(()=>chart.applyOptions({width:$('chart').clientWidth,height:$('chart').clientHeight})).observe($('chart'));
+const dec=p=>p>=1000?1:p>=100?2:p>=10?3:p>=1?4:p>=0.1?5:6;
+const barT=t=>Math.floor(t/tfSec)*tfSec+OFF;
+function setStatus(t,on){$('status').textContent=t;$('dot').className='dot'+(on?' on':'');}
+
+async function loadCoins(){
+  try{const L=await api('/r/api/coins');
+    if(!SYM&&L.length)SYM=L[0].sym;
+    $('chips').innerHTML=L.map(c=>`<span class="chip${c.sym===SYM?' on':''}${c.crash?' cr':''}" data-s="${esc(c.sym)}">${c.crash?'🔻':''}${esc(c.sym)}<small class="${c.chg>=0?'pos':'neg'}">${c.chg>=0?'+':''}${c.chg}%</small>${c.spoofs1h?`<small style="color:#c084fc">🟣${c.spoofs1h}</small>`:''}</span>`).join('');
+    return L;
+  }catch(e){setStatus('السيرفر مش راد',false);return[];}
+}
+$('chips').onclick=e=>{const c=e.target.closest('.chip');if(c)pick(c.dataset.s);};
+$('q').oninput=async()=>{const v=$('q').value.trim().toUpperCase();if(!v)return;
+  try{const L=await api('/r/api/search?q='+encodeURIComponent(v));$('ql').innerHTML=L.map(x=>`<option value="${esc(x.sym)}">`).join('');
+    if(L.length===1&&L[0].sym===v)pick(v);}catch(e){}};
+$('q').onchange=()=>pick($('q').value.trim().toUpperCase());
+
+async function pick(s){
+  if(!s)return;
+  const r=await api('/r/api/watch?sym='+encodeURIComponent(s),{method:'POST'}).catch(()=>({error:'خطأ'}));
+  if(r.error){setStatus(r.error,false);return;}
+  SYM=r.sym;$('q').value='';try{localStorage.setItem('rSym',SYM)}catch(e){}
+  await loadCoins();start();
+}
+async function start(){
+  const my=++gen;tfSec=TFS[$('tf').value]||900;try{localStorage.setItem('rTf',$('tf').value)}catch(e){}
+  for(const x of segs.values())chart.removeSeries(x.s);segs.clear();cg=null;cgT=0;
+  if(!SYM)return;
+  setStatus('جاري التحميل…',false);
+  const raw=await api(`/r/api/candles?sym=${SYM}&tf=${$('tf').value}&limit=500`).catch(()=>[]);
+  if(my!==gen)return;
+  candles=(Array.isArray(raw)?raw:[]).map(c=>({...c,time:c.time+OFF}));
+  cs.setData(candles);
+  if(candles.length){const p=candles[candles.length-1].close;cs.applyOptions({priceFormat:{type:'price',precision:dec(p),minMove:Math.pow(10,-dec(p))}});}
+  chart.timeScale().scrollToRealTime();
+  poll(my);
+}
+async function poll(my){
+  while(my===gen){
+    try{
+      const s=await api(`/r/api/state?sym=${SYM}&tf=${$('tf').value}`);
+      if(my!==gen)return;
+      if(s.error){setStatus('جاري تجهيز العملة… (أول مرة بتاخذ دقيقة)',false);}
+      else{
+        for(const k of s.last||[]){const c={...k,time:k.time+OFF};const l=candles[candles.length-1];
+          if(l&&l.time===c.time)candles[candles.length-1]=c;else if(!l||c.time>l.time)candles.push(c);else continue;cs.update(c);}
+        setStatus(s.synced?'حي ✓':'جاري مزامنة الأوردر بوك…',s.synced);
+        if(Date.now()-cgT>120000){cgT=Date.now();api('/r/api/coinglass?sym='+SYM).then(d=>{if(d&&!d.disabled&&!d.error)cg={...d,t:Date.now()/1000};}).catch(()=>{});}
+        draw(s);
+      }
+    }catch(e){setStatus('انقطع الاتصال بالسيرفر…',false);}
+    await new Promise(r=>setTimeout(r,1500));
+  }
+}
+function seg(id,opt,data){
+  let x=segs.get(id);
+  if(!x){x={s:chart.addLineSeries({lastValueVisible:false,priceLineVisible:false,crosshairMarkerVisible:false,lineWidth:1}),k:'',d:''};segs.set(id,x);}
+  const k=JSON.stringify(opt);if(k!==x.k){x.s.applyOptions(opt);x.k=k;}
+  const d=JSON.stringify(data);if(d!==x.d){x.s.setData(data);x.d=d;}
+  x.seen=true;
+}
+function line(id,opt,px,t0,t1){const a=barT(t0),b=Math.max(barT(t1),a+tfSec);seg(id,opt,[{time:a,value:px},{time:b,value:px}]);}
+function swings(){
+  const out=[],n=candles.length,L=5,p=candles.length?candles[n-1].close:0;
+  for(let i=L;i<n-L;i++){const c=candles[i];let hi=true,lo=true;
+    for(let j=i-L;j<=i+L;j++){if(j===i)continue;if(candles[j].high>=c.high)hi=false;if(candles[j].low<=c.low)lo=false;}
+    if(hi&&!candles.slice(i+1).some(x=>x.high>c.high))out.push({px:c.high*1.001,t:'S',time:c.time-OFF});
+    if(lo&&!candles.slice(i+1).some(x=>x.low<c.low))out.push({px:c.low*0.999,t:'L',time:c.time-OFF});}
+  return out.filter(s=>Math.abs(s.px/p-1)<=0.08).slice(-10);
+}
+function draw(s){
+  const now=Date.now()/1000,right=now+tfSec,sens=+$('sens').value,minUsd=sens?s.thr*sens:0;
+  for(const x of segs.values())x.seen=false;
+  const act=s.walls.filter(w=>w.max>=minUsd);
+  const pick=side=>act.filter(w=>w.side===side).sort((a,b)=>b.max-a.max).slice(0,6);
+  const shown=[...pick('b'),...pick('a')];const mx=Math.max(1,...shown.map(w=>w.max));
+  for(const w of shown){
+    const real=w.state==='real';
+    const color=real?(w.side==='b'?'rgba(16,185,129,.95)':'rgba(239,68,68,.95)'):'rgba(250,204,21,.45)';
+    line('w'+w.id,{color,lineWidth:real?(w.max/mx>.6?3:2):1,lineStyle:real?0:2,lastValueVisible:real,title:real?fmt$(w.usd):''},w.px,w.first,right);
+  }
+  const t0=candles.length?candles[0].time-OFF:0;
+  s.ended.filter(e=>e.max>=minUsd&&e.end>=t0&&Math.abs(e.dist||0)<=3).slice(0,25).forEach((e,i)=>{
+    line('e'+e.first+e.side+e.px,{color:e.state==='spoof'?'rgba(192,132,252,.85)':'rgba(148,163,184,.55)',lineWidth:e.state==='spoof'?2:1,lineStyle:e.state==='spoof'?2:0},e.px,e.first,e.end);});
+  if(showStops)swings().forEach(st=>line('s'+st.t+st.time,{color:st.t==='L'?'rgba(56,189,248,.6)':'rgba(251,146,60,.6)',lineWidth:1,lineStyle:1},st.px,st.time,right));
+  if(s.crash){const b=s.crash.price*0.97;
+    line('cb',{color:'#2dd4bf',lineWidth:2,lineStyle:2,lastValueVisible:true,title:'شراء −3%'},b,s.crash.t,right);
+    line('ct',{color:'rgba(45,212,191,.6)',lineWidth:1,lineStyle:2,lastValueVisible:true,title:'هدف'},b*1.03,s.crash.t,right);
+    line('cs',{color:'rgba(248,113,113,.7)',lineWidth:1,lineStyle:2,lastValueVisible:true,title:'وقف'},b*0.95,s.crash.t,right);
+    $('crashbox').style.display='block';
+    $('crashbox').textContent=`🔻 ${s.sym} نازلة ${s.crash.chg.toFixed(1)}% خلال 24 ساعة. حسب استراتيجية الانهيار: شراء مقترح ${b.toPrecision(5)}، هدف ${(b*1.03).toPrecision(5)}، وقف ${(b*0.95).toPrecision(5)}. معلومة ورقية، مش أمر شراء.`;
+  }else $('crashbox').style.display='none';
+  if(cg){(cg.below||[]).forEach((v,i)=>line('cgb'+i,{color:'rgba(56,189,248,.8)',lineWidth:1,lineStyle:3,lastValueVisible:true,title:'CG تحت'},v,cg.t,right));
+         (cg.above||[]).forEach((v,i)=>line('cga'+i,{color:'rgba(245,158,11,.85)',lineWidth:1,lineStyle:3,lastValueVisible:true,title:'CG فوق'},v,cg.t,right));}
+  for(const [id,x] of segs)if(!x.seen){chart.removeSeries(x.s);segs.delete(id);}
+  const pb=s.bid2+s.ask2?100*s.bid2/(s.bid2+s.ask2):50;
+  $('imb').innerHTML=`<i style="width:${pb}%;background:#10b981"></i><i style="width:${100-pb}%;background:#ef4444"></i>`;
+  $('imbt').textContent=`ضمن ±2% من السعر: أوامر شراء ${fmt$(s.bid2)} (${pb.toFixed(0)}%) مقابل أوامر بيع ${fmt$(s.ask2)} · الحجم المرجعي للجدار ${fmt$(s.thr)}`;
+  $('head').innerHTML=`<b>${esc(s.sym)}</b> · السعر <bdi dir="ltr">${esc(s.price)}</bdi> · تغيّر 24 ساعة <bdi dir="ltr" class="${s.chg>=0?'pos':'neg'}">${s.chg>=0?'+':''}${esc(s.chg)}%</bdi>`;
+  const tag={real:['حقيقي','#10b981'],new:['جديد','#facc15']};
+  $('walls').innerHTML='<tr><th>السعر</th><th>الجهة</th><th>الحجم</th><th>العمر</th><th>الحالة</th></tr>'+
+    act.slice().sort((a,b)=>b.px-a.px).map(w=>{const [t,c]=tag[w.state]||[w.state,'#94a3b8'];
+    return `<tr><td class="n">${esc(w.px)}</td><td>${w.side==='b'?'شراء':'بيع'}</td><td class="n">${fmt$(w.usd)}</td><td>${age(now-w.first)}</td><td><span class="tag" style="background:${c}">${t}</span></td></tr>`}).join('');
+}
+async function loadEvents(){
+  if(!SYM)return;
+  try{const L=await api('/r/api/events?limit=60&sym='+SYM);
+    $('evs').innerHTML='<tr><th>الوقت</th><th>الحالة</th><th>السعر</th><th>الجهة</th><th>الحجم</th><th>عاش</th></tr>'+(L.length?L.map(e=>
+      `<tr><td>${new Date(e.end*1000).toLocaleTimeString('ar',{hour:'2-digit',minute:'2-digit'})}</td><td>${e.state==='spoof'?'🟣 كذاب':'⚫ اتأكل'}</td><td class="n">${esc(e.px)}</td><td>${e.side==='b'?'شراء':'بيع'}</td><td class="n">${fmt$(e.max)}</td><td>${age(e.end-e.first)}</td></tr>`).join(''):'<tr><td colspan="6">لسا ما في</td></tr>');
+  }catch(e){}
+}
+async function loadHealth(){try{const h=await api('/r/api/health');
+  $('health').textContent=`المسجّل شغال من ${h.uptime_min} دقيقة · ${h.synced}/${h.watched} عملة متزامنة من ${h.halal} مباحة · ${h.events} حدث مسجّل · ذاكرة ${h.rss_mb}MB · تلجرام ${h.telegram?'✓':'✗'} · CoinGlass ${h.coinglass?'✓':'✗'}`;}catch(e){}}
+$('tf').onchange=start;$('sens').onchange=()=>{};
+$('stops').onclick=()=>{showStops=!showStops;$('stops').textContent='الستوبات: '+(showStops?'ظاهرة':'مخفية');};
+(async()=>{const L=await loadCoins();if(!SYM&&L.length)SYM=L[0].sym;if(SYM&&!L.some(c=>c.sym===SYM))await pick(SYM);else{await loadCoins();start();}
+  setInterval(loadCoins,15000);setInterval(loadEvents,10000);setInterval(loadHealth,30000);loadEvents();loadHealth();})();
+}
+</script>
+</body>
+</html>
