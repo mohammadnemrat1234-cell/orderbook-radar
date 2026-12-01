@@ -320,8 +320,8 @@ def desired_set():
     for s in [s for s, e in pinned.items() if e < t]: pinned.pop(s)
     for s in [s for s, v in crash.items() if t - v['t'] > 86400 and tick.get(s, {}).get('chg', 0) > -CRASH_PCT]: crash.pop(s)
     want = [s for s in HALAL if s in pinned] + [s for s in HALAL if s in crash and s not in pinned]
-    rest_ = sorted([s for s in HALAL if s not in want and s in tick], key=lambda s: -tick[s]['q'])
-    if not tick: rest_ = [s for s in HALAL if s not in want]
+    # coins not seen yet on the ticker stream keep their place (miniTicker only sends coins that changed)
+    rest_ = sorted([s for s in HALAL if s not in want], key=lambda s: -tick.get(s, {}).get('q', 0))
     return (want + rest_)[:max(MAX_WATCH, len(want))]
 
 async def watch_loop():
