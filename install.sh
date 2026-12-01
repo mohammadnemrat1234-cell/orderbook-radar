@@ -51,7 +51,7 @@ if [ ! -f .env ]; then
   cat > .env <<EOF
 PORT=$PORT
 HOST=127.0.0.1
-MAX_WATCH=${MAX_WATCH:-30}
+MAX_WATCH=${MAX_WATCH:-10}
 TG_TOKEN=${TG_TOKEN:-}
 TG_CHAT=${TG_CHAT:-}
 COINGLASS_URL=$CG
@@ -108,9 +108,9 @@ WorkingDirectory=$DIR
 ExecStart=$DIR/.venv/bin/python -I $DIR/radar/recorder.py
 Restart=always
 RestartSec=10
-MemoryHigh=120M
-MemoryMax=150M
-CPUQuota=30%
+MemoryHigh=85M
+MemoryMax=110M
+CPUQuota=20%
 Nice=10
 [Install]
 WantedBy=multi-user.target

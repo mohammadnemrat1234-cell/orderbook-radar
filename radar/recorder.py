@@ -26,7 +26,11 @@ def load_env():
 load_env()
 E = os.environ.get
 PORT = int(E('PORT', '8765')); HOST = E('HOST', '127.0.0.1')
-MAX_WATCH = int(E('MAX_WATCH', '30'))
+MAX_WATCH = int(E('MAX_WATCH', '10'))          # order books watched normally (top 24h volume)
+MAX_EXTRA = int(E('MAX_EXTRA', '5'))            # extra room for crash coins / searched coins
+DEPTH_STREAM = E('DEPTH_STREAM', 'depth')       # 'depth' = 1s updates (light), 'depth@100ms' = heavy
+ANALYSE_SEC = float(E('ANALYSE_SEC', '1'))
+GUARD = E('GUARD', '1') == '1'   # give way to other bots on the shared server
 REAL_SEC = int(E('REAL_SEC', '120'))
 WALL_MULT = float(E('WALL_MULT', '5'))
 MIN_WALL_USD = float(E('MIN_WALL_USD', '3000'))
@@ -105,6 +109,8 @@ tg_q = asyncio.Queue()
 ws_cmd = asyncio.Queue()
 cg_cache = {}
 last_spoof_alert = {}
+crash_sent = []; crash_pending = []
+eff_watch = MAX_WATCH; guard_state = {'mode': 'normal', 'load_per_core': None, 'mem_avail_mb': None}
 STARTED = now()
 http = None
 PUBLIC_URL = ''
@@ -173,7 +179,7 @@ async def snapshot_worker():
 
 def prune(c):
     if not c.price: return
-    lo, hi = c.price * 0.85, c.price * 1.15
+    lo, hi = c.price * 0.92, c.price * 1.08
     c.bids = {p: q for p, q in c.bids.items() if p >= lo}
     c.asks = {p: q for p, q in c.asks.items() if p <= hi}
 
@@ -293,7 +299,7 @@ async def analyse_loop():
         for c in list(coins.values()):
             try: analyse(c, t)
             except Exception as e: log.exception('analyse %s: %s', c.sym, e)
-        await asyncio.sleep(1)
+        await asyncio.sleep(ANALYSE_SEC)
 
 # ---------------------------------------------------------------- outcomes
 def price_at(sym, t):
@@ -319,14 +325,42 @@ def desired_set():
     t = now()
     for s in [s for s, e in pinned.items() if e < t]: pinned.pop(s)
     for s in [s for s, v in crash.items() if t - v['t'] > 86400 and tick.get(s, {}).get('chg', 0) > -CRASH_PCT]: crash.pop(s)
-    want = [s for s in HALAL if s in pinned] + [s for s in HALAL if s in crash and s not in pinned]
-    # coins not seen yet on the ticker stream keep their place (miniTicker only sends coins that changed)
-    rest_ = sorted([s for s in HALAL if s not in want], key=lambda s: -tick.get(s, {}).get('q', 0))
-    return (want + rest_)[:max(MAX_WATCH, len(want))]
+    known = (lambda s: s in tick) if tick else (lambda s: True)
+    special = [s for s in HALAL if (s in pinned or s in crash) and known(s)]
+    special.sort(key=lambda s: (s not in pinned, tick.get(s, {}).get('chg', 0)))   # searched first, then deepest crash
+    if eff_watch <= 0: return []
+    special = special[:eff_watch + (MAX_EXTRA if eff_watch == MAX_WATCH else 0)]
+    rest_ = sorted([s for s in HALAL if s not in special and known(s)], key=lambda s: -tick.get(s, {}).get('q', 0))
+    return (special + rest_)[:max(eff_watch, len(special))]
+
+async def guard_loop():
+    """Shared server: shrink or pause our order books when the machine is busy or short of RAM."""
+    global eff_watch
+    cores = os.cpu_count() or 1
+    while True:
+        try:
+            l1 = float(open('/proc/loadavg').read().split()[0])
+            avail = next(int(x.split()[1]) for x in open('/proc/meminfo') if x.startswith('MemAvailable')) / 1024
+            per = l1 / cores
+            if not GUARD: new, mode = MAX_WATCH, 'off'
+            elif per > 3 or avail < 90: new, mode = 0, 'paused'
+            elif per > 1.5 or avail < 180: new, mode = max(2, MAX_WATCH // 3), 'reduced'
+            else: new, mode = MAX_WATCH, 'normal'
+            guard_state.update(mode=mode, load_per_core=round(per, 2), mem_avail_mb=round(avail), cores=cores, books=new)
+            if new != eff_watch:
+                log.warning('guard: %s (load/core %.2f, free RAM %dMB) -> order books %d', mode, per, avail, new)
+                eff_watch = new
+        except Exception as e:
+            log.warning('guard: %s', e)
+        await asyncio.sleep(30)
 
 async def watch_loop():
     global HALAL
     last_file = 0
+    t0 = now()
+    while len(tick) < 20 and now() - t0 < 60: await asyncio.sleep(2)   # let the ticker show which coins exist
+    await asyncio.sleep(8)
+    while guard_state.get('books') is None and GUARD: await asyncio.sleep(1)
     while True:
         if now() - last_file > 300:
             new = read_coins()
@@ -341,8 +375,8 @@ async def watch_loop():
             coins[s] = Coin(s); asyncio.create_task(backfill(s))
         if add or drop:
             log.info('watch +%s -%s', add, drop)
-            await ws_cmd.put(('UNSUBSCRIBE', [x for s in drop for x in (f'{s.lower()}usdt@depth@100ms', f'{s.lower()}usdt@kline_1m')]))
-            await ws_cmd.put(('SUBSCRIBE', [x for s in add for x in (f'{s.lower()}usdt@depth@100ms', f'{s.lower()}usdt@kline_1m')]))
+            await ws_cmd.put(('UNSUBSCRIBE', [x for s in drop for x in (f'{s.lower()}usdt@{DEPTH_STREAM}', f'{s.lower()}usdt@kline_1m')]))
+            await ws_cmd.put(('SUBSCRIBE', [x for s in add for x in (f'{s.lower()}usdt@{DEPTH_STREAM}', f'{s.lower()}usdt@kline_1m')]))
             for s in add: resync(coins[s])
         await asyncio.sleep(20)
 
@@ -354,7 +388,7 @@ async def depth_ws():
         try:
             async with http.ws_connect(url, heartbeat=30, max_msg_size=0) as ws:
                 log.info('depth ws connected %s', url)
-                streams = [x for s in coins for x in (f'{s.lower()}usdt@depth@100ms', f'{s.lower()}usdt@kline_1m')]
+                streams = [x for s in coins for x in (f'{s.lower()}usdt@{DEPTH_STREAM}', f'{s.lower()}usdt@kline_1m')]
                 mid = 1
                 for j in range(0, len(streams), 100):
                     await ws.send_json({'method': 'SUBSCRIBE', 'params': streams[j:j + 100], 'id': mid}); mid += 1
@@ -405,7 +439,11 @@ async def ticker_ws():
                         if chg <= -CRASH_PCT and sym not in crash:
                             crash[sym] = {'t': now(), 'price': c, 'chg': chg}
                             db.execute('INSERT INTO crashes VALUES(?,?,?,?)', (sym, int(now()), c, chg))
-                            if TG_CRASH:
+                            recent = [x for x in crash_sent if now() - x < 1800]
+                            if TG_CRASH and len(recent) >= 5:
+                                crash_pending.append((sym, chg, c))
+                            elif TG_CRASH:
+                                crash_sent.append(now())
                                 tg(f'🔻 انهيار على {sym}: {chg:.1f}% خلال 24 ساعة\nالسعر {c:g}\n'
                                    f'حسب استراتيجية الانهيار (اختبار 6 شهور): شراء مقترح {c*0.97:g} (−3%)، هدف {c*0.97*1.03:g} (+3%)، وقف {c*0.97*0.95:g} (−5%)\n'
                                    f'(تنبيه ورقي، مش أمر شراء)', 'crash', sym)
@@ -507,11 +545,12 @@ async def h_coins(req):
 
 async def h_search(req):
     q = req.query.get('q', '').upper()
-    return j([{'sym': s, 'watched': s in coins, 'chg': round(tick.get(s, {}).get('chg', 0), 2)} for s in HALAL if s.startswith(q)][:30])
+    return j([{'sym': s, 'watched': s in coins, 'chg': round(tick.get(s, {}).get('chg', 0), 2)} for s in HALAL if s.startswith(q) and (s in tick or not tick)][:30])
 
 async def h_watch(req):
     s = sym_arg(req)
     if not s: return j({'error': 'العملة مش ضمن القائمة المباحة'})
+    if tick and s not in tick: return j({'error': 'العملة مش موجودة كزوج USDT على Binance Spot'})
     pinned[s] = now() + 7200
     return j({'ok': True, 'sym': s})
 
@@ -571,7 +610,7 @@ async def h_health(req):
     return j({'uptime_min': round((now() - STARTED) / 60, 1), 'rss_mb': rss_mb(), 'watched': len(coins),
               'synced': sum(c.synced for c in coins.values()), 'halal': len(HALAL),
               'events': db.execute('SELECT COUNT(*) FROM events').fetchone()[0],
-              'telegram': bool(TG_TOKEN and TG_CHAT), 'coinglass': bool(COINGLASS_URL)})
+              'telegram': bool(TG_TOKEN and TG_CHAT), 'coinglass': bool(COINGLASS_URL), 'guard': guard_state})
 
 NAV = ('<div id="zpsnav" style="position:sticky;top:0;z-index:9999;display:flex;gap:6px;overflow-x:auto;padding:8px 10px;'
        'background:#020617;border-bottom:1px solid #1e293b;font:600 15px system-ui;direction:rtl">'
@@ -635,8 +674,11 @@ async def run(*cmd):
 async def h_admin_update(req):
     """git pull (this repo only) + pip install, then exit so systemd restarts THIS service only."""
     if not admin_ok(req): raise web.HTTPForbidden()
+    before = (BASE / 'requirements.txt').read_text()
     rc, out = await run('git', 'pull', '--ff-only')
-    rc2, out2 = await run(str(BASE / '.venv' / 'bin' / 'pip'), 'install', '-q', '-r', 'requirements.txt') if (BASE / '.venv').exists() else (0, '')
+    rc2, out2 = 0, 'skipped (requirements unchanged)'
+    if rc == 0 and (BASE / 'requirements.txt').read_text() != before and (BASE / '.venv').exists():
+        rc2, out2 = await run(str(BASE / '.venv' / 'bin' / 'pip'), 'install', '-q', '-r', 'requirements.txt')
     changed = 'Already up to date' not in out
     if rc == 0 and changed:
         asyncio.get_running_loop().call_later(1.5, lambda: os._exit(0))
@@ -659,6 +701,14 @@ async def auth_mw(req, handler):
             except Exception: ok = False
         if not ok: return web.Response(status=401, headers={'WWW-Authenticate': 'Basic realm="ZPS"'}, text='login')
     return await handler(req)
+
+async def crash_summary_loop():
+    while True:
+        await asyncio.sleep(600)
+        if crash_pending:
+            L = sorted(crash_pending, key=lambda x: x[1])[:25]; crash_pending.clear()
+            tg('🔻 انهيار جماعي — عملات مباحة نازلة 7%+ خلال 24 ساعة:\n' + '\n'.join(f'{s}: {chg:.1f}% · شراء مقترح {c*0.97:g}' for s, chg, c in L)
+               + '\n(تنبيه ورقي، مش أمر شراء. الأفضل تختار عدد محدود لأن الانهيارات الجماعية بتنفتح فيها صفقات كثيرة مع بعض)', 'crash_summary')
 
 async def url_watch_loop():
     """The tunnel wrapper writes data/url.txt; announce a new public link on Telegram (with buttons) and update the menu button."""
@@ -695,8 +745,8 @@ async def main():
     runner = web.AppRunner(app, access_log=None); await runner.setup()
     await web.TCPSite(runner, HOST, PORT).start()
     log.info('web on http://%s:%d  | %d permitted coins | telegram=%s coinglass=%s', HOST, PORT, len(HALAL), bool(TG_TOKEN and TG_CHAT), bool(COINGLASS_URL))
-    tg(f'✅ رادار الأوردر بوك اشتغل · {len(HALAL)} عملة مباحة · مراقبة حتى {MAX_WATCH}', 'start')
-    tasks = [snapshot_worker(), analyse_loop(), outcome_loop(), watch_loop(), depth_ws(), ticker_ws(), tg_worker(), cg_log_loop(), url_watch_loop()]
+    tg(f'✅ رادار الأوردر بوك اشتغل · كشف الانهيار على {len(HALAL)} عملة مباحة · أوردر بوك لأعلى {MAX_WATCH} عملة فوليوم', 'start')
+    tasks = [snapshot_worker(), analyse_loop(), outcome_loop(), watch_loop(), depth_ws(), ticker_ws(), tg_worker(), cg_log_loop(), url_watch_loop(), crash_summary_loop(), guard_loop()]
     await asyncio.gather(*tasks)
 
 if __name__ == '__main__':
