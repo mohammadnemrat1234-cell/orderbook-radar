@@ -36,6 +36,7 @@ CRASH_PCT = float(E('CRASH_PCT', '7'))
 TG_TOKEN = E('TG_TOKEN', ''); TG_CHAT = E('TG_CHAT', '')
 TG_CRASH = E('TG_CRASH', '1') == '1'; TG_SPOOF = E('TG_SPOOF', '1') == '1'
 TG_SPOOF_MIN_USD = float(E('TG_SPOOF_MIN_USD', '50000'))
+TG_MENU = E('TG_MENU', '1') == '1'   # Telegram menu button (only in TG_CHAT) that opens the site
 COINGLASS_URL = E('COINGLASS_URL', '').rstrip('/')
 CG_LOG_MIN = int(E('CG_LOG_MIN', '0'))
 ADMIN_TOKEN = E('ADMIN_TOKEN', '')
@@ -106,6 +107,7 @@ cg_cache = {}
 last_spoof_alert = {}
 STARTED = now()
 http = None
+PUBLIC_URL = ''
 
 # ---------------------------------------------------------------- REST helper
 async def rest(path):
@@ -416,16 +418,30 @@ async def ticker_ws():
 def fmt_usd(v):
     return f'{v/1e6:.2f}M$' if v >= 1e6 else f'{v/1e3:.0f}K$' if v >= 1e3 else f'{v:.0f}$'
 
-def tg(text, kind='info', sym=''):
+def site_buttons(sym=None):
+    if not PUBLIC_URL: return None
+    rows = []
+    if sym: rows.append([{'text': f'📈 افتح {sym} على الرادار', 'url': f'{PUBLIC_URL}/radar#{sym}'}])
+    rows.append([{'text': '🧭 الرادار', 'url': f'{PUBLIC_URL}/radar'}, {'text': '🎯 CoinGlass', 'url': f'{PUBLIC_URL}/cg'},
+                 {'text': '🔻 الانهيار', 'url': f'{PUBLIC_URL}/crash/'}])
+    return {'inline_keyboard': rows}
+
+def tg(text, kind='info', sym='', buttons=None):
     db.execute('INSERT INTO alerts VALUES(?,?,?,?)', (int(now()), kind, sym, text))
-    if TG_TOKEN and TG_CHAT: tg_q.put_nowait(text)
+    if TG_TOKEN and TG_CHAT: tg_q.put_nowait(('sendMessage', {'text': text, 'reply_markup': buttons or site_buttons(sym or None)}))
+
+def tg_menu(url):
+    # menu button next to the message box, ONLY in this chat; opens the site inside Telegram
+    if TG_TOKEN and TG_CHAT and TG_MENU and url:
+        tg_q.put_nowait(('setChatMenuButton', {'menu_button': {'type': 'web_app', 'text': '🧭 الموقع', 'web_app': {'url': url + '/radar'}}}))
 
 async def tg_worker():
     while True:
-        text = await tg_q.get()
+        method, payload = await tg_q.get()
+        body = {'chat_id': TG_CHAT, **{k: v for k, v in payload.items() if v is not None}}
+        if method == 'sendMessage': body['disable_web_page_preview'] = True
         try:
-            async with http.post(f'https://api.telegram.org/bot{TG_TOKEN}/sendMessage',
-                                 json={'chat_id': TG_CHAT, 'text': text, 'disable_web_page_preview': True},
+            async with http.post(f'https://api.telegram.org/bot{TG_TOKEN}/{method}', json=body,
                                  timeout=aiohttp.ClientTimeout(total=20)) as r:
                 if r.status != 200: log.warning('telegram %s %s', r.status, (await r.text())[:200])
         except Exception as e:
@@ -645,14 +661,17 @@ async def auth_mw(req, handler):
     return await handler(req)
 
 async def url_watch_loop():
-    """The tunnel wrapper writes data/url.txt; announce a new public link on Telegram."""
+    """The tunnel wrapper writes data/url.txt; announce a new public link on Telegram (with buttons) and update the menu button."""
+    global PUBLIC_URL
     f = DATA / 'url.txt'; last = None
     while True:
         try:
             u = f.read_text().strip() if f.exists() else ''
+            if u and 'api.trycloudflare' in u: u = ''
             if u and u != last:
-                if last is not None or now() - STARTED < 600:
-                    tg(f'🔗 رابط الموقع الموحد (الرادار + مركز CoinGlass + استراتيجية الانهيار):\n{u}/radar', 'url')
+                PUBLIC_URL = u
+                tg(f'🔗 الموقع الموحد جاهز (الرادار + مركز CoinGlass + استراتيجية الانهيار)\n{u}/radar\nأو اضغط زر «🧭 الموقع» جنب خانة الكتابة.', 'url')
+                tg_menu(u)
                 last = u
         except Exception as e: log.warning('url watch: %s', e)
         await asyncio.sleep(20)

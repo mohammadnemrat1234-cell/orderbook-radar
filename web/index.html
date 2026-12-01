@@ -93,6 +93,7 @@ const TFS={'1m':60,'5m':300,'15m':900,'1h':3600};
 const api=(u,o)=>fetch(u,o).then(r=>r.json());
 let SYM=null,tfSec=900,candles=[],segs=new Map(),showStops=true,cg=null,cgT=0,gen=0;
 try{SYM=localStorage.getItem('rSym');const t=localStorage.getItem('rTf');if(t)$('tf').value=t;}catch(e){}
+const H=location.hash.replace('#','').toUpperCase();if(/^[A-Z0-9]{2,12}$/.test(H))SYM=H;
 
 const chart=LightweightCharts.createChart($('chart'),{layout:{background:{color:'#0f172a'},textColor:'#cbd5e1'},
   grid:{vertLines:{color:'#1e293b'},horzLines:{color:'#1e293b'}},timeScale:{timeVisible:true,secondsVisible:false},

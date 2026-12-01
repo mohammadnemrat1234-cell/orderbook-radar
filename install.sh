@@ -33,7 +33,9 @@ port_used(){ (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }   # something alre
 detect_cg(){
   # find the user's CoinGlass dashboard locally (read-only GET of /api/status)
   local ports p
-  ports=$( (ps -eo args 2>/dev/null | grep -i cloudflared | grep -oE '(localhost|127\.0\.0\.1|0\.0\.0\.0):[0-9]+' | grep -oE '[0-9]+$'; echo 5000 8000 8080 8050 8501 5001) | awk '!s[$0]++')
+  ports=$( (ps -eo args 2>/dev/null | grep -i cloudflared | grep -oE '(localhost|127\.0\.0\.1|0\.0\.0\.0):[0-9]+' | grep -oE '[0-9]+$';
+             (ss -ltnH 2>/dev/null || netstat -ltn 2>/dev/null) | awk '{print $4}' | grep -oE '[0-9]+$';
+             echo 5000 8000 8080 8050 8501 5001) | awk '!s[$0]++')
   for p in $ports; do
     [ -n "${MYPORT:-}" ] && [ "$p" = "$MYPORT" ] && continue
     if curl -s -m 4 "http://127.0.0.1:$p/api/status" 2>/dev/null | grep -q '"shadow"'; then echo "http://127.0.0.1:$p"; return; fi
@@ -89,7 +91,7 @@ cat > bin/tunnel.sh <<EOF
 # quick tunnel for THIS site only; writes the public link to data/url.txt
 "$CF" tunnel --no-autoupdate --config "$DIR/bin/cf-own.yml" --url "http://127.0.0.1:$PORT" 2>&1 | while IFS= read -r line; do
   echo "\$line"
-  u=\$(echo "\$line" | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' | head -1)
+  u=\$(echo "\$line" | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' | grep -v '^https://api\.' | head -1)
   [ -n "\$u" ] && echo "\$u" > "$DIR/data/url.txt"
 done
 EOF
@@ -133,22 +135,21 @@ EOF
   systemctl enable --now $NAME.service >/dev/null 2>&1
   systemctl restart $NAME.service
   systemctl enable $NAME-tunnel.service >/dev/null 2>&1
-  systemctl is-active --quiet $NAME-tunnel.service || systemctl start $NAME-tunnel.service
+  rm -f data/url.txt; systemctl restart $NAME-tunnel.service
   MODE=systemd
 else
   say "بدون صلاحية root: تشغيل بالخلفية داخل المجلد"
   [ -f data/recorder.pid ] && kill "$(cat data/recorder.pid)" 2>/dev/null || true
   nohup .venv/bin/python -I radar/recorder.py >> data/recorder.log 2>&1 & echo $! > data/recorder.pid
-  if ! { [ -f data/tunnel.pid ] && kill -0 "$(cat data/tunnel.pid)" 2>/dev/null; }; then
-    nohup bin/tunnel.sh >> data/tunnel.log 2>&1 & echo $! > data/tunnel.pid
-  fi
+  if [ -f data/tunnel.pid ]; then pkill -P "$(cat data/tunnel.pid)" 2>/dev/null || true; kill "$(cat data/tunnel.pid)" 2>/dev/null || true; fi
+  rm -f data/url.txt; nohup bin/tunnel.sh >> data/tunnel.log 2>&1 & echo $! > data/tunnel.pid
   MODE=nohup
 fi
 
 # ---------- 5) report
 say "انتظار التشغيل…"
 for i in $(seq 1 30); do curl -s -m 3 "http://127.0.0.1:$PORT/r/api/health" >/dev/null 2>&1 && break; sleep 2; done
-URL=""; for i in $(seq 1 30); do [ -s data/url.txt ] && URL=$(cat data/url.txt) && break; sleep 2; done
+URL=""; for i in $(seq 1 45); do [ -s data/url.txt ] && URL=$(cat data/url.txt) && break; sleep 2; done
 echo "=================================================="
 echo "✅ التركيب خلص ($MODE)"
 echo "الصحة: $(curl -s -m 5 "http://127.0.0.1:$PORT/r/api/health" || echo 'لسا ما ردّ')"
