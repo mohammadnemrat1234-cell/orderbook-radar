@@ -76,5 +76,33 @@
    ],
    "data": "/home/claude/data/spot15/panel.npz (Dec2025-Nov2026, 15m spot, 255 coins)"
   }
+ },
+ "final_verdict_2026_12_02": {
+  "years": {
+   "y3": "2023-12..2024-11 BTC +156%",
+   "prev": "2024-12..2025-11 BTC -6%",
+   "dev": "2025-12..2026-11 BTC -33%"
+  },
+  "altcoin_strategies": "none survived 3 years (~1500 configs, 8 families incl. crash, pullback, squeeze, pump, stop-hunt, liquidation flush/bounce/magnet, taker filter); engine v2 with gap fills, slippage, prior-week liquidity",
+  "breakout_frozen_on_prev": "-31% portfolio, DD 32%",
+  "strong_btc_breakout_on_y3": "-40% portfolio, DD 53%",
+  "trend_50d": {
+   "BTC": [
+    "+88.3%",
+    "+3.8%",
+    "+11.5%"
+   ],
+   "ETH": [
+    "+27.5%",
+    "+102.2%",
+    "+21.7%"
+   ],
+   "note": "daily close vs SMA50, trade next open, 0.1% per switch side"
+  },
+  "data": [
+   "/home/claude/data/spot15*/panel.npz (3 years 15m spot, 255 coins)",
+   "/home/claude/data/oi/ (2 years futures OI, 46 coins)",
+   "/home/claude/data/taker_*.npz"
+  ]
  }
 }
