@@ -68,10 +68,11 @@ td.n{direction:ltr;text-align:left;font-variant-numeric:tabular-nums}
           <div class="lg"><span class="sw d" style="border-color:#facc15"></span><span><b>جدار جديد</b>: تحت المراقبة</span></div>
           <div class="lg"><span class="sw d" style="border-color:#c084fc"></span><span><b>كذاب</b>: عاش 30 ثانية أو أكثر وانسحب قبل ما يوصله السعر</span></div>
           <div class="lg"><span class="sw" style="border-color:#94a3b8"></span><span><b>اتأكل</b>: السعر وصله واتنفذ</span></div>
-          <div class="lg"><span class="sw o" style="border-color:#38bdf8"></span><span><b>ستوبات لونغ متوقعة</b>: تحت قاع سابق (مكان بس)</span></div>
-          <div class="lg"><span class="sw o" style="border-color:#fb923c"></span><span><b>ستوبات شورت متوقعة</b>: فوق قمة سابقة</span></div>
+          <div class="lg"><span class="sw o" style="border-color:#38bdf8"></span><span><b>ستوب؟ (تقدير)</b>: تحت قاع سابق. الستوبات الحقيقية مخفية بالبورصة وما بتظهر بالأوردر بوك</span></div>
+          <div class="lg"><span class="sw o" style="border-color:#fb923c"></span><span><b>ستوب؟ (تقدير)</b>: فوق قمة سابقة</span></div>
           <div class="lg"><span class="sw d" style="border-color:#2dd4bf"></span><span><b>استراتيجية الانهيار</b>: شراء/هدف/وقف مقترح (ورقي)</span></div>
-          <div class="lg"><span class="sw o" style="border-color:#f59e0b"></span><span><b>CoinGlass</b>: مستويات التصفية من بوتك (من لحظة جلبها)</span></div>
+          <div class="lg"><span class="sw" style="border-color:#f472b6"></span><span><b>تصفيات CoinGlass تحت</b> (لونغ) — من بوتك</span></div>
+          <div class="lg"><span class="sw" style="border-color:#fde047"></span><span><b>تصفيات CoinGlass فوق</b> (شورت) — من بوتك</span></div>
         </div>
         <p class="note">كل خط بيبلّش من لحظة ظهور الأمر. المسجّل شغال 24 ساعة على السيرفر، فالتاريخ محفوظ حتى لو سكّرت الصفحة. الجدار الحقيقي عليه حجمه على المحور.</p>
       </div>
@@ -184,7 +185,7 @@ function draw(s){
   const t0=candles.length?candles[0].time-OFF:0;
   s.ended.filter(e=>e.max>=minUsd&&e.end>=t0&&Math.abs(e.dist||0)<=3).slice(0,25).forEach((e,i)=>{
     line('e'+e.first+e.side+e.px,{color:e.state==='spoof'?'rgba(192,132,252,.85)':'rgba(148,163,184,.55)',lineWidth:e.state==='spoof'?2:1,lineStyle:e.state==='spoof'?2:0},e.px,e.first,e.end);});
-  if(showStops)swings().forEach(st=>line('s'+st.t+st.time,{color:st.t==='L'?'rgba(56,189,248,.6)':'rgba(251,146,60,.6)',lineWidth:1,lineStyle:1},st.px,st.time,right));
+  if(showStops)swings().forEach(st=>line('s'+st.t+st.time,{color:st.t==='L'?'rgba(56,189,248,.6)':'rgba(251,146,60,.6)',lineWidth:1,lineStyle:1,lastValueVisible:true,title:'ستوب؟'},st.px,st.time,right));
   if(s.crash){const b=s.crash.price*0.97;
     line('cb',{color:'#2dd4bf',lineWidth:2,lineStyle:2,lastValueVisible:true,title:'شراء −3%'},b,s.crash.t,right);
     line('ct',{color:'rgba(45,212,191,.6)',lineWidth:1,lineStyle:2,lastValueVisible:true,title:'هدف'},b*1.03,s.crash.t,right);
@@ -192,8 +193,8 @@ function draw(s){
     $('crashbox').style.display='block';
     $('crashbox').textContent=`🔻 ${s.sym} نازلة ${s.crash.chg.toFixed(1)}% خلال 24 ساعة. حسب استراتيجية الانهيار: شراء مقترح ${b.toPrecision(5)}، هدف ${(b*1.03).toPrecision(5)}، وقف ${(b*0.95).toPrecision(5)}. معلومة ورقية، مش أمر شراء.`;
   }else $('crashbox').style.display='none';
-  if(cg){(cg.below||[]).forEach((v,i)=>line('cgb'+i,{color:'rgba(56,189,248,.8)',lineWidth:1,lineStyle:3,lastValueVisible:true,title:'CG تحت'},v,cg.t,right));
-         (cg.above||[]).forEach((v,i)=>line('cga'+i,{color:'rgba(245,158,11,.85)',lineWidth:1,lineStyle:3,lastValueVisible:true,title:'CG فوق'},v,cg.t,right));}
+  if(cg){(cg.below||[]).forEach((v,i)=>line('cgb'+i,{color:'rgba(244,114,182,.95)',lineWidth:2,lineStyle:0,lastValueVisible:true,title:'تصفيات CG تحت'},v,cg.t,right));
+         (cg.above||[]).forEach((v,i)=>line('cga'+i,{color:'rgba(253,224,71,.95)',lineWidth:2,lineStyle:0,lastValueVisible:true,title:'تصفيات CG فوق'},v,cg.t,right));}
   for(const [id,x] of segs)if(!x.seen){chart.removeSeries(x.s);segs.delete(id);}
   const pb=s.bid2+s.ask2?100*s.bid2/(s.bid2+s.ask2):50;
   $('imb').innerHTML=`<i style="width:${pb}%;background:#10b981"></i><i style="width:${100-pb}%;background:#ef4444"></i>`;
