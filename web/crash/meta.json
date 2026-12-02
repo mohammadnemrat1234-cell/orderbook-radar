@@ -58,5 +58,23 @@
   "scale-in 2 levels (-3%,-6%)",
   "filter by market-wide crash count",
   "compare spot candles"
- ]
+ ],
+ "update_2026_12_02": {
+  "crash_full_year": "FAILED on 222 coins / 12 months (Jan, Feb, Jun losses); earlier result was regime luck",
+  "breakout_A": {
+   "rule": "close > prior 7d high, last-4h volume >= 3x 7d avg, 24h quote vol >= 10M$, BTC > SMA30, trailing stop 8% from peak, initial stop 8%, fee 0.2%",
+   "train_dec_may": "+3.0%/trade n=113",
+   "val_jun_aug": "+2.6%/trade n=58",
+   "holdout_sep_nov": "+1.52%/trade n=91, win 34%, PF 1.48, portfolio +14.2% dd 6.3%",
+   "full_year_portfolio": "+69.7% dd 6.3% (10 slots x 10%)",
+   "family_holdout": "864/864 combos positive, median portfolio +14.4%",
+   "caveats": [
+    "profit concentrated in few big winners",
+    "survivorship: today's list",
+    "15m bars, fills at close / stop price",
+    "1 year only so far"
+   ],
+   "data": "/home/claude/data/spot15/panel.npz (Dec2025-Nov2026, 15m spot, 255 coins)"
+  }
+ }
 }
