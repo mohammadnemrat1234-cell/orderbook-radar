@@ -43,7 +43,7 @@ td.n{direction:ltr;text-align:left;font-variant-numeric:tabular-nums}
 <div class="wrap">
   <div class="top">
     <h1>رادار الأوردر بوك</h1>
-    <input id="q" list="ql" placeholder="ابحث عن عملة" autocomplete="off"><datalist id="ql"></datalist>
+    <form id="qf" style="display:contents"><input id="q" list="ql" placeholder="ابحث عن عملة" autocomplete="off" autocapitalize="characters" enterkeyhint="search"><datalist id="ql"></datalist></form>
     <select id="tf"><option value="1m">1m</option><option value="5m">5m</option><option value="15m" selected>15m</option><option value="1h">1h</option></select>
     <select id="sens"><option value="0">كل الجدران</option><option value="1" selected>الكبيرة</option><option value="2">الكبيرة جدًا</option></select>
     <button id="stops">الستوبات: ظاهرة</button>
@@ -116,14 +116,16 @@ $('chips').onclick=e=>{const c=e.target.closest('.chip');if(c)pick(c.dataset.s);
 $('q').oninput=async()=>{const v=$('q').value.trim().toUpperCase();if(!v)return;
   try{const L=await api('/r/api/search?q='+encodeURIComponent(v));$('ql').innerHTML=L.map(x=>`<option value="${esc(x.sym)}">`).join('');
     if(L.length===1&&L[0].sym===v)pick(v);}catch(e){}};
-$('q').onchange=()=>pick($('q').value.trim().toUpperCase());
+$('qf').onsubmit=e=>{e.preventDefault();$('q').blur();pick($('q').value.trim().toUpperCase());};
+$('q').onchange=()=>{const v=$('q').value.trim().toUpperCase();if(v&&v!==SYM)pick(v);};
 
 async function pick(s){
   if(!s)return;
   const r=await api('/r/api/watch?sym='+encodeURIComponent(s),{method:'POST'}).catch(()=>({error:'خطأ'}));
   if(r.error){setStatus(r.error,false);return;}
   SYM=r.sym;$('q').value='';try{localStorage.setItem('rSym',SYM)}catch(e){}
-  await loadCoins();start();
+  $('head').textContent=SYM+' · جاري التحميل…';
+  await loadCoins();start();setTimeout(loadCoins,4000);setTimeout(loadCoins,12000);
 }
 async function start(){
   const my=++gen;tfSec=TFS[$('tf').value]||900;try{localStorage.setItem('rTf',$('tf').value)}catch(e){}
@@ -132,7 +134,8 @@ async function start(){
   setStatus('جاري التحميل…',false);
   const raw=await api(`/r/api/candles?sym=${SYM}&tf=${$('tf').value}&limit=500`).catch(()=>[]);
   if(my!==gen)return;
-  candles=(Array.isArray(raw)?raw:[]).map(c=>({...c,time:c.time+OFF}));
+  if(!Array.isArray(raw)||raw.length<3){setStatus('جاري جلب شموع '+SYM+'…',false);setTimeout(()=>{if(my===gen)start();},3000);return;}
+  candles=raw.map(c=>({...c,time:c.time+OFF}));
   cs.setData(candles);
   if(candles.length){const p=candles[candles.length-1].close;cs.applyOptions({priceFormat:{type:'price',precision:dec(p),minMove:Math.pow(10,-dec(p))}});}
   chart.timeScale().scrollToRealTime();

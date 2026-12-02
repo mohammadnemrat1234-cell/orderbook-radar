@@ -107,6 +107,7 @@ crash = {}            # sym -> dict(t, price, chg)
 snap_q = asyncio.Queue()
 tg_q = asyncio.Queue()
 ws_cmd = asyncio.Queue()
+wake = asyncio.Event()
 cg_cache = {}
 last_spoof_alert = {}
 crash_sent = []; crash_pending = []
@@ -328,8 +329,11 @@ def desired_set():
     known = (lambda s: s in tick) if tick else (lambda s: True)
     special = [s for s in HALAL if (s in pinned or s in crash) and known(s)]
     special.sort(key=lambda s: (s not in pinned, tick.get(s, {}).get('chg', 0)))   # searched first, then deepest crash
-    if eff_watch <= 0: return []
+    pins = [s for s in special if s in pinned][:2]                  # what the user is looking at always works
+    if eff_watch <= 0: return pins
     special = special[:eff_watch + (MAX_EXTRA if eff_watch == MAX_WATCH else 0)]
+    for s in pins:
+        if s not in special: special.insert(0, s)
     rest_ = sorted([s for s in HALAL if s not in special and known(s)], key=lambda s: -tick.get(s, {}).get('q', 0))
     return (special + rest_)[:max(eff_watch, len(special))]
 
@@ -337,9 +341,10 @@ async def guard_loop():
     """Shared server: shrink or pause our order books when the machine is busy or short of RAM."""
     global eff_watch
     cores = os.cpu_count() or 1
+    streak = 0; last_new = None
     while True:
         try:
-            l1 = float(open('/proc/loadavg').read().split()[0])
+            l1 = float(open('/proc/loadavg').read().split()[1])           # 5-minute average (less jumpy)
             avail = next(int(x.split()[1]) for x in open('/proc/meminfo') if x.startswith('MemAvailable')) / 1024
             per = l1 / cores
             if not GUARD: new, mode = MAX_WATCH, 'off'
@@ -347,8 +352,9 @@ async def guard_loop():
             elif per > 1.5 or avail < 180: new, mode = max(2, MAX_WATCH // 3), 'reduced'
             else: new, mode = MAX_WATCH, 'normal'
             guard_state.update(mode=mode, load_per_core=round(per, 2), mem_avail_mb=round(avail), cores=cores, books=new)
-            if new != eff_watch:
-                log.warning('guard: %s (load/core %.2f, free RAM %dMB) -> order books %d', mode, per, avail, new)
+            streak = streak + 1 if new == last_new else 1; last_new = new
+            if new != eff_watch and (streak >= 3 or eff_watch == MAX_WATCH and new == 0 and per > 6):
+                log.warning('guard: %s (load5/core %.2f, free RAM %dMB) -> order books %d', mode, per, avail, new)
                 eff_watch = new
         except Exception as e:
             log.warning('guard: %s', e)
@@ -378,7 +384,9 @@ async def watch_loop():
             await ws_cmd.put(('UNSUBSCRIBE', [x for s in drop for x in (f'{s.lower()}usdt@{DEPTH_STREAM}', f'{s.lower()}usdt@kline_1m')]))
             await ws_cmd.put(('SUBSCRIBE', [x for s in add for x in (f'{s.lower()}usdt@{DEPTH_STREAM}', f'{s.lower()}usdt@kline_1m')]))
             for s in add: resync(coins[s])
-        await asyncio.sleep(20)
+        wake.clear()
+        try: await asyncio.wait_for(wake.wait(), 20)
+        except asyncio.TimeoutError: pass
 
 # ---------------------------------------------------------------- websockets
 async def depth_ws():
@@ -551,7 +559,7 @@ async def h_watch(req):
     s = sym_arg(req)
     if not s: return j({'error': 'العملة مش ضمن القائمة المباحة'})
     if tick and s not in tick: return j({'error': 'العملة مش موجودة كزوج USDT على Binance Spot'})
-    pinned[s] = now() + 7200
+    pinned[s] = now() + 7200; wake.set()
     return j({'ok': True, 'sym': s})
 
 async def h_candles(req):
