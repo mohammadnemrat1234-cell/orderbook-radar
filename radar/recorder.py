@@ -692,6 +692,18 @@ async def h_admin_update(req):
         asyncio.get_running_loop().call_later(1.5, lambda: os._exit(0))
     return j({'git_rc': rc, 'git': out, 'pip_rc': rc2, 'pip': out2[-500:], 'restarting': rc == 0 and changed})
 
+async def h_admin_export(req):
+    """gzip CSV of a table for offline analysis (events | candles), admin only."""
+    if not admin_ok(req): raise web.HTTPForbidden()
+    import gzip, csv, io
+    tbl = req.query.get('table', 'events')
+    if tbl not in ('events', 'candles', 'alerts', 'crashes'): raise web.HTTPBadRequest()
+    q = f'SELECT * FROM {tbl}'
+    if tbl == 'events': q += " WHERE state IN ('eaten','spoof') AND done=1"
+    cur = db.execute(q); buf = io.StringIO(); w = csv.writer(buf)
+    w.writerow([d[0] for d in cur.description]); w.writerows(cur.fetchall())
+    return web.Response(body=gzip.compress(buf.getvalue().encode()), content_type='application/gzip')
+
 async def h_admin_logs(req):
     if not admin_ok(req): raise web.HTTPForbidden()
     n = min(int(req.query.get('n', '200')), 400)
@@ -748,7 +760,7 @@ async def main():
         web.get('/r/api/coins', h_coins), web.get('/r/api/search', h_search), web.post('/r/api/watch', h_watch),
         web.get('/r/api/candles', h_candles), web.get('/r/api/state', h_state), web.get('/r/api/events', h_events),
         web.get('/r/api/coinglass', h_cg), web.get('/r/api/stats', h_stats), web.get('/r/api/health', h_health),
-        web.post('/r/api/admin/update', h_admin_update), web.get('/r/api/admin/logs', h_admin_logs),
+        web.post('/r/api/admin/update', h_admin_update), web.get('/r/api/admin/logs', h_admin_logs), web.get('/r/api/admin/export', h_admin_export),
         web.route('*', '/api/{tail:.*}', h_cg_proxy)])
     runner = web.AppRunner(app, access_log=None); await runner.setup()
     await web.TCPSite(runner, HOST, PORT).start()
