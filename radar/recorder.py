@@ -879,7 +879,9 @@ async def main():
         web.get('/r/api/coinglass', h_cg), web.get('/r/api/trend', h_trend), web.get('/r/api/verdict', h_verdict), web.get('/r/api/stats', h_stats), web.get('/r/api/health', h_health),
         web.post('/r/api/admin/update', h_admin_update), web.get('/r/api/admin/logs', h_admin_logs), web.get('/r/api/admin/export', h_admin_export),
         web.route('*', '/api/{tail:.*}', h_cg_proxy)])
-    import funding_paper
+    import sys, importlib.util   # service runs with python -I (script dir not on sys.path): load our own module by path
+    _sp = importlib.util.spec_from_file_location('funding_paper', str(BASE / 'radar' / 'funding_paper.py'))
+    funding_paper = importlib.util.module_from_spec(_sp); _sp.loader.exec_module(funding_paper)
     PAPER = funding_paper.Paper({'db': db, 'log': log, 'E': E, 'HALAL': lambda: HALAL, 'rest': rest, 'tg': tg, 'http': lambda: http})
     runner = web.AppRunner(app, access_log=None); await runner.setup()
     await web.TCPSite(runner, HOST, PORT).start()
