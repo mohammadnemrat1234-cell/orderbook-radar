@@ -683,6 +683,7 @@ async def h_trend(req):
 # ---------------------------------------------------------------- honest self-check of the radar's own signals
 verdict_cache = [0, None]
 def compute_verdict(days=30):
+    db = sqlite3.connect(DATA / 'radar.db', timeout=30)   # own connection: runs in a thread, never blocks the radar
     t0 = int(now()) - days * 86400
     ev = db.execute("SELECT sym, side, state, t_end, px_end, p60 FROM events WHERE done=1 AND state IN ('spoof','eaten') AND t_end>? "
                     "AND ABS(dist_end)<=2 AND p60>0 AND px_end>0 ORDER BY t_end", (t0,)).fetchall()
@@ -714,7 +715,7 @@ def compute_verdict(days=30):
 
 async def h_verdict(req):
     if now() - verdict_cache[0] > 3600 or verdict_cache[1] is None:
-        verdict_cache[1] = compute_verdict(); verdict_cache[0] = now()
+        verdict_cache[0] = now(); verdict_cache[1] = await asyncio.get_running_loop().run_in_executor(None, compute_verdict)
     return j(verdict_cache[1])
 
 def rss_mb():
