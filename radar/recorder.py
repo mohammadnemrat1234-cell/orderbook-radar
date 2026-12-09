@@ -38,8 +38,10 @@ SPOOF_MIN_SEC = int(E('SPOOF_MIN_SEC', '30'))
 LOCAL_WIN = int(E('LOCAL_WIN', '10'))   # buckets each side (0.1% each) for local median
 CRASH_PCT = float(E('CRASH_PCT', '7'))
 TG_TOKEN = E('TG_TOKEN', ''); TG_CHAT = E('TG_CHAT', '')
-TG_CRASH = E('TG_CRASH', '1') == '1'; TG_SPOOF = E('TG_SPOOF', '1') == '1'
+TG_CRASH = E('TG_CRASH', '1') == '1'; TG_SPOOF = E('TG_SPOOF', '0') == '1'   # off: 6-month test found no edge in spoofs
 TG_SPOOF_MIN_USD = float(E('TG_SPOOF_MIN_USD', '50000'))
+TG_TREND = E('TG_TREND', '1') == '1'   # alert when BTC/ETH cross the 50-day average (the only edge that held 3 years)
+VOL_DROP = float(E('VOL_DROP', '0.4'))  # liquidity within 1% falls this much in 2 min -> big-move warning
 TG_MENU = E('TG_MENU', '1') == '1'   # Telegram menu button (only in TG_CHAT) that opens the site
 COINGLASS_URL = E('COINGLASS_URL', '').rstrip('/')
 CG_LOG_MIN = int(E('CG_LOG_MIN', '0'))
@@ -72,6 +74,8 @@ CREATE TABLE IF NOT EXISTS candles(sym TEXT, t INTEGER, o REAL, h REAL, l REAL, 
 CREATE TABLE IF NOT EXISTS alerts(t INTEGER, kind TEXT, sym TEXT, text TEXT);
 CREATE TABLE IF NOT EXISTS cg_levels(sym TEXT, t INTEGER, price REAL, below TEXT, above TEXT, ratio REAL);
 CREATE TABLE IF NOT EXISTS crashes(sym TEXT, t INTEGER, price REAL, chg REAL);
+CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS vol(sym TEXT, t INTEGER, side TEXT, px REAL, dpct REAL, absmove60 REAL);
 ''')
 db.execute("UPDATE events SET t_end=?, state='restart' WHERE t_end IS NULL", (int(now()),))
 
@@ -99,6 +103,7 @@ class Coin:
         s.sym = sym; s.bids = {}; s.asks = {}; s.last_u = None; s.synced = False; s.buf = []
         s.price = 0.0; s.tick_lo = math.inf; s.tick_hi = 0.0; s.k = None
         s.walls = {}; s.thr = 0.0; s.imb = (0.0, 0.0); s.last_prune = 0; s.snap_pending = False
+        s.d1 = _col.deque(maxlen=400); s.vol = None; s.vol_db = 0
 
 coins = {}            # sym -> Coin (watched)
 tick = {}             # sym -> dict(c, o, q, chg)
@@ -259,6 +264,17 @@ def analyse(c, t):
     bid2 = sum(b[0] for b in bb.values() if b[1] >= c.price * 0.98)
     ask2 = sum(b[0] for b in ab.values() if b[1] <= c.price * 1.02)
     c.imb = (bid2, ask2)
+    # liquidity within ±1% (same measure Binance archives as bookDepth); a fast pull = big move coming, direction unknown
+    b1 = sum(b[0] for b in bb.values() if b[1] >= c.price * 0.99); a1 = sum(b[0] for b in ab.values() if b[1] <= c.price * 1.01)
+    c.d1.append((t, b1, a1))
+    old = next((x for x in c.d1 if x[0] >= t - 125), None)
+    if old and t - old[0] >= 100:
+        for side, cur_, prev in (('b', b1, old[1]), ('a', a1, old[2])):
+            if prev > 20 * MIN_WALL_USD and cur_ < (1 - VOL_DROP) * prev:
+                c.vol = {'until': int(t + 3600), 'side': side, 't': int(t), 'drop': round((1 - cur_ / prev) * 100)}
+                if t - c.vol_db > 3600:
+                    c.vol_db = t; db.execute('INSERT INTO vol(sym,t,side,px,dpct) VALUES(?,?,?,?,?)', (c.sym, int(t), side, c.price, c.vol['drop']))
+                break
     seen = set()
     for side, bk in (('b', bb), ('a', ab)):
         for k, (usd, px, _) in bk.items():
@@ -318,6 +334,9 @@ async def outcome_loop():
                 p5, p15, p60 = price_at(sym, te + 300), price_at(sym, te + 900), price_at(sym, te + 3600)
                 done = 1 if p60 else -1
                 db.execute('UPDATE events SET p5=?, p15=?, p60=?, hi60=?, lo60=?, done=? WHERE id=?', (p5, p15, p60, hl[0], hl[1], done, i))
+            for rid, sym, t0, px in db.execute('SELECT rowid, sym, t, px FROM vol WHERE absmove60 IS NULL AND t < ?', (int(now()) - 3720,)).fetchall():
+                p = price_at(sym, t0 + 3600)
+                db.execute('UPDATE vol SET absmove60=? WHERE rowid=?', (abs(p / px - 1) * 100 if p and px else -1, rid))
         except Exception as e:
             log.warning('outcome: %s', e)
 
@@ -453,8 +472,7 @@ async def ticker_ws():
                             elif TG_CRASH:
                                 crash_sent.append(now())
                                 tg(f'🔻 انهيار على {sym}: {chg:.1f}% خلال 24 ساعة\nالسعر {c:g}\n'
-                                   f'حسب استراتيجية الانهيار (اختبار 6 شهور): شراء مقترح {c*0.97:g} (−3%)، هدف {c*0.97*1.03:g} (+3%)، وقف {c*0.97*0.95:g} (−5%)\n'
-                                   f'(تنبيه ورقي، مش أمر شراء)', 'crash', sym)
+                                   f'تنبيه مراقبة فقط: شراء الانهيارات فشل باختبار 3 سنوات، فما في سعر شراء مقترح.', 'crash', sym)
         except Exception as e:
             log.warning('ticker ws error: %s', e)
         i += 1
@@ -583,7 +601,8 @@ async def h_state(req):
               'walls': [{'id': w.wid, 'side': w.side, 'px': w.px, 'usd': w.usd, 'max': w.max, 'first': int(w.first), 'state': w.state}
                         for w in c.walls.values() if t - w.first >= 5],
               'ended': [dict(zip(('side', 'px', 'max', 'first', 't_real', 'end', 'state', 'dist'), r)) for r in ended],
-              'crash': {'t': int(cr['t']), 'price': cr['price'], 'chg': cr['chg']} if cr else None})
+              'crash': {'t': int(cr['t']), 'price': cr['price'], 'chg': cr['chg']} if cr else None,
+              'vol': c.vol if c.vol and c.vol['until'] > t else None})
 
 async def h_events(req):
     s = sym_arg(req)
@@ -607,6 +626,96 @@ async def h_stats(req):
                       "WHERE done=1 AND state IN ('spoof','eaten') GROUP BY state, side").fetchall()
     return j({'since': first, 'counts': [dict(zip(('state', 'side', 'n', 'avg_usd'), r)) for r in rows],
               'outcomes': [dict(zip(('state', 'side', 'n', 'avg_ret15', 'avg_ret60'), r)) for r in done]})
+
+# ---------------------------------------------------------------- trend compass (the one rule that held 3 years: BTC/ETH above the 50-day average)
+trend_cache = {}
+async def trend(sym):
+    hit = trend_cache.get(sym)
+    if hit and now() - hit[0] < 1800: return hit[1]
+    ks = await rest(f'/api/v3/klines?symbol={sym}USDT&interval=1d&limit=120')
+    closed = [k for k in ks if k[6] < now() * 1000]
+    cl = [float(k[4]) for k in closed]
+    if len(cl) < 51:
+        data = {'sym': sym, 'error': 'تاريخ أقل من 50 يوم'}
+    else:
+        sma = lambda i: sum(cl[i - 49:i + 1]) / 50
+        up = cl[-1] > sma(len(cl) - 1); n = 0
+        for i in range(len(cl) - 1, 48, -1):
+            if (cl[i] > sma(i)) == up: n += 1
+            else: break
+        data = {'sym': sym, 'up': up, 'close': cl[-1], 'sma50': round(sma(len(cl) - 1), 8), 'dist': round((cl[-1] / sma(len(cl) - 1) - 1) * 100, 2),
+                'days': n, 'days_capped': n >= len(cl) - 49, 'day': closed[-1][0] // 1000}
+    trend_cache[sym] = (now(), data)
+    return data
+
+def kv_get(k):
+    r = db.execute('SELECT v FROM kv WHERE k=?', (k,)).fetchone(); return r[0] if r else None
+def kv_set(k, v): db.execute('INSERT OR REPLACE INTO kv VALUES(?,?)', (k, v))
+
+async def trend_loop():
+    await asyncio.sleep(30)
+    while True:
+        for sym in ('BTC', 'ETH'):
+            try:
+                d = await trend(sym)
+                if 'up' not in d: continue
+                st = 'up' if d['up'] else 'down'; prev = kv_get('trend_' + sym)
+                if prev and prev != st and TG_TREND:
+                    if d['up']:
+                        tg(f'🟢 {sym} أغلق يومي فوق متوسط 50 يوم\nالإغلاق {d["close"]:g} · المتوسط {d["sma50"]:g} ({d["dist"]:+.2f}%)\n'
+                           f'هاي القاعدة الوحيدة اللي صمدت باختبار 3 سنوات: الاحتفاظ بـ {sym} طول ما هو فوق المتوسط.\n(تنبيه ورقي، القرار إلك)', 'trend', sym)
+                    else:
+                        tg(f'🔴 {sym} أغلق يومي تحت متوسط 50 يوم\nالإغلاق {d["close"]:g} · المتوسط {d["sma50"]:g} ({d["dist"]:+.2f}%)\n'
+                           f'حسب القاعدة المختبرة: وقت الخروج والانتظار لحد ما يرجع فوق.\n(تنبيه ورقي، القرار إلك)', 'trend', sym)
+                kv_set('trend_' + sym, st)
+            except Exception as e:
+                log.warning('trend %s: %s', sym, e)
+            await asyncio.sleep(2)
+        await asyncio.sleep(1800)
+
+async def h_trend(req):
+    s = sym_arg(req); out = []
+    for sym in dict.fromkeys(['BTC', 'ETH'] + ([s] if s else [])):
+        try: out.append(await trend(sym))
+        except Exception as e: out.append({'sym': sym, 'error': type(e).__name__})
+    return j(out)
+
+# ---------------------------------------------------------------- honest self-check of the radar's own signals
+verdict_cache = [0, None]
+def compute_verdict(days=30):
+    t0 = int(now()) - days * 86400
+    ev = db.execute("SELECT sym, side, state, t_end, px_end, p60 FROM events WHERE done=1 AND state IN ('spoof','eaten') AND t_end>? "
+                    "AND ABS(dist_end)<=2 AND p60>0 AND px_end>0 ORDER BY t_end", (t0,)).fetchall()
+    last, groups = {}, {}
+    for sym, side, st, te, pe, p60 in ev:            # one event per coin/type/side per hour (no double counting)
+        k = (sym, st, side)
+        if te - last.get(k, -1e18) < 3600: continue
+        last[k] = te; groups.setdefault((st, side), []).append((sym, (p60 / pe - 1) * 100))
+    base = {}
+    for sym in {e[0] for e in ev}:                   # what an ordinary hour did on the same coin (baseline)
+        rows = db.execute('SELECT t, c FROM candles WHERE sym=? AND t>? AND t%3600=0 ORDER BY t', (sym, t0)).fetchall()
+        r = [(rows[i + 1][1] / rows[i][1] - 1) * 100 for i in range(len(rows) - 1) if rows[i + 1][0] - rows[i][0] == 3600]
+        if len(r) > 24: base[sym] = sum(r) / len(r)
+    names = {('eaten', 'a'): 'جدار بيع اتأكل (اختراق لفوق)', ('eaten', 'b'): 'جدار شراء اتأكل (كسر لتحت)',
+             ('spoof', 'a'): 'جدار بيع كذاب انسحب', ('spoof', 'b'): 'جدار شراء كذاب انسحب'}
+    out = []
+    for key, L in sorted(groups.items()):
+        ex = [r - base[sym] for sym, r in L if sym in base]
+        if len(ex) < 10: continue
+        n = len(ex); m = sum(ex) / n; se = statistics.pstdev(ex) / math.sqrt(n)
+        if abs(m) > 2 * se and abs(m) > 0.2: v = 'في أفضلية حقيقية' + (' للصعود' if m > 0 else ' للهبوط')
+        elif abs(m) > 2 * se: v = 'أثر حقيقي بس أصغر من العمولة'
+        else: v = 'لا أفضلية (صدفة)'
+        out.append({'name': names.get(key, '/'.join(key)), 'n': n, 'excess60': round(m, 3), 'se': round(se, 3),
+                    'win': round(100 * sum(x > 0 for x in ex) / n), 'verdict': v})
+    vr = db.execute('SELECT COUNT(*), AVG(absmove60) FROM vol WHERE absmove60>=0 AND t>?', (t0,)).fetchone()
+    return {'days': days, 'rows': out, 'vol': {'n': vr[0], 'absmove60': round(vr[1], 3) if vr[1] else None},
+            'note': 'الفرق = حركة السعر بعد ساعة من الحدث ناقص حركة ساعة عادية لنفس العملة. العمولة ذهاب وإياب 0.2%.'}
+
+async def h_verdict(req):
+    if now() - verdict_cache[0] > 3600 or verdict_cache[1] is None:
+        verdict_cache[1] = compute_verdict(); verdict_cache[0] = now()
+    return j(verdict_cache[1])
 
 def rss_mb():
     try:
@@ -727,8 +836,8 @@ async def crash_summary_loop():
         await asyncio.sleep(600)
         if crash_pending:
             L = sorted(crash_pending, key=lambda x: x[1])[:25]; crash_pending.clear()
-            tg('🔻 انهيار جماعي — عملات مباحة نازلة 7%+ خلال 24 ساعة:\n' + '\n'.join(f'{s}: {chg:.1f}% · شراء مقترح {c*0.97:g}' for s, chg, c in L)
-               + '\n(تنبيه ورقي، مش أمر شراء. الأفضل تختار عدد محدود لأن الانهيارات الجماعية بتنفتح فيها صفقات كثيرة مع بعض)', 'crash_summary')
+            tg('🔻 انهيار جماعي — عملات مباحة نازلة 7%+ خلال 24 ساعة:\n' + '\n'.join(f'{s}: {chg:.1f}%' for s, chg, c in L)
+               + '\n(تنبيه مراقبة فقط: شراء الانهيارات فشل باختبار 3 سنوات)', 'crash_summary')
 
 async def url_watch_loop():
     """The tunnel wrapper writes data/url.txt; announce a new public link on Telegram (with buttons) and update the menu button."""
@@ -759,14 +868,14 @@ async def main():
         web.get('/cg', h_cg_page),
         web.get('/r/api/coins', h_coins), web.get('/r/api/search', h_search), web.post('/r/api/watch', h_watch),
         web.get('/r/api/candles', h_candles), web.get('/r/api/state', h_state), web.get('/r/api/events', h_events),
-        web.get('/r/api/coinglass', h_cg), web.get('/r/api/stats', h_stats), web.get('/r/api/health', h_health),
+        web.get('/r/api/coinglass', h_cg), web.get('/r/api/trend', h_trend), web.get('/r/api/verdict', h_verdict), web.get('/r/api/stats', h_stats), web.get('/r/api/health', h_health),
         web.post('/r/api/admin/update', h_admin_update), web.get('/r/api/admin/logs', h_admin_logs), web.get('/r/api/admin/export', h_admin_export),
         web.route('*', '/api/{tail:.*}', h_cg_proxy)])
     runner = web.AppRunner(app, access_log=None); await runner.setup()
     await web.TCPSite(runner, HOST, PORT).start()
     log.info('web on http://%s:%d  | %d permitted coins | telegram=%s coinglass=%s', HOST, PORT, len(HALAL), bool(TG_TOKEN and TG_CHAT), bool(COINGLASS_URL))
     tg(f'✅ رادار الأوردر بوك اشتغل · كشف الانهيار على {len(HALAL)} عملة مباحة · أوردر بوك لأعلى {MAX_WATCH} عملة فوليوم', 'start')
-    tasks = [snapshot_worker(), analyse_loop(), outcome_loop(), watch_loop(), depth_ws(), ticker_ws(), tg_worker(), cg_log_loop(), url_watch_loop(), crash_summary_loop(), guard_loop()]
+    tasks = [snapshot_worker(), analyse_loop(), outcome_loop(), watch_loop(), depth_ws(), ticker_ws(), tg_worker(), cg_log_loop(), url_watch_loop(), crash_summary_loop(), guard_loop(), trend_loop()]
     await asyncio.gather(*tasks)
 
 if __name__ == '__main__':

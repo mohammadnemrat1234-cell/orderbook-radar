@@ -36,6 +36,10 @@ td.n{direction:ltr;text-align:left;font-variant-numeric:tabular-nums}
 .note{font-size:12.5px;color:var(--mut);margin:6px 0 0}
 .bar{display:flex;height:12px;border-radius:6px;overflow:hidden;margin:6px 0}.bar i{display:block}
 .pos{color:#34d399}.neg{color:#f87171}
+#trend{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-bottom:8px}
+.tr{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px 12px;font-size:14px}.tr.up{border-color:#10b981}.tr.dn{border-color:#ef4444}
+.tr b{font-size:16px}
+#volb{display:none;margin:6px 0;padding:8px 10px;border:1px solid #f59e0b;border-radius:10px;font-size:14px;background:#2a1d05}
 #crashbox{display:none;margin-top:8px;padding:8px 10px;border:1px solid #ef4444;border-radius:10px;font-size:14px}
 </style>
 </head>
@@ -49,11 +53,13 @@ td.n{direction:ltr;text-align:left;font-variant-numeric:tabular-nums}
     <button id="stops">الستوبات: ظاهرة</button>
     <span class="st"><span id="dot" class="dot"></span><span id="status">جاري الاتصال…</span></span>
   </div>
+  <div id="trend"></div>
   <div class="chips" id="chips"></div>
 
   <div class="grid">
     <div class="card">
       <div class="st" id="head"></div>
+      <div id="volb"></div>
       <div id="chart"></div>
       <div class="bar" id="imb"></div>
       <div class="st" id="imbt"></div>
@@ -70,14 +76,17 @@ td.n{direction:ltr;text-align:left;font-variant-numeric:tabular-nums}
           <div class="lg"><span class="sw" style="border-color:#94a3b8"></span><span><b>اتأكل</b>: السعر وصله واتنفذ</span></div>
           <div class="lg"><span class="sw o" style="border-color:#38bdf8"></span><span><b>ستوب؟ (تقدير)</b>: تحت قاع سابق. الستوبات الحقيقية مخفية بالبورصة وما بتظهر بالأوردر بوك</span></div>
           <div class="lg"><span class="sw o" style="border-color:#fb923c"></span><span><b>ستوب؟ (تقدير)</b>: فوق قمة سابقة</span></div>
-          <div class="lg"><span class="sw d" style="border-color:#2dd4bf"></span><span><b>استراتيجية الانهيار</b>: شراء/هدف/وقف مقترح (ورقي)</span></div>
           <div class="lg"><span class="sw" style="border-color:#f472b6"></span><span><b>تصفيات CoinGlass تحت</b> (لونغ) — من بوتك</span></div>
           <div class="lg"><span class="sw" style="border-color:#fde047"></span><span><b>تصفيات CoinGlass فوق</b> (شورت) — من بوتك</span></div>
         </div>
+        <p class="note">⚡ <b>تنبيه حركة قوية</b>: لما السيولة ضمن 1% من السعر تنسحب 40% أو أكثر خلال دقيقتين. اختبار 6 شهور على 12 عملة: الحركة بالساعة اللي بعدها أكبر بحوالي 50% من العادي، <b>بس الاتجاه غير معروف</b>. يعني انتبه، مش اشترِ.</p>
+        <p class="note">🧭 <b>البوصلة فوق</b>: القاعدة الوحيدة اللي صمدت باختبار 3 سنوات: BTC وETH فوق متوسط 50 يوم (إغلاق يومي) = وقت الاحتفاظ، وتحته = وقت الانتظار.</p>
         <p class="note">كل خط بيبلّش من لحظة ظهور الأمر. المسجّل شغال 24 ساعة على السيرفر، فالتاريخ محفوظ حتى لو سكّرت الصفحة. الجدار الحقيقي عليه حجمه على المحور.</p>
       </div>
       <div class="card" style="margin-top:10px"><h3>الجدران الحالية</h3><div class="box"><table id="walls"></table></div></div>
-      <div class="card" style="margin-top:10px"><h3>آخر الأوامر الكذابة والمأكولة (±2%)</h3><div class="box"><table id="evs"></table></div></div>
+      <div class="card" style="margin-top:10px"><h3>آخر الأوامر الكذابة والمأكولة (±2%)</h3><div class="box"><table id="evs"></table></div>
+        <p class="note">للمراقبة فقط: اختبار 6 شهور ما لقى لهذه الأحداث أفضلية اتجاه بعد العمولة.</p></div>
+      <div class="card" style="margin-top:10px"><h3>هل إشارات الرادار بتتنبأ؟ (فحص تلقائي آخر 30 يوم)</h3><div class="box"><table id="verd"></table></div><p class="note" id="verdn"></p></div>
     </div>
   </div>
   <p class="note" id="health"></p>
@@ -125,7 +134,7 @@ async function pick(s){
   if(r.error){setStatus(r.error,false);return;}
   SYM=r.sym;$('q').value='';try{localStorage.setItem('rSym',SYM)}catch(e){}
   $('head').textContent=SYM+' · جاري التحميل…';
-  await loadCoins();start();setTimeout(loadCoins,4000);setTimeout(loadCoins,12000);
+  await loadCoins();start();loadTrend();setTimeout(loadCoins,4000);setTimeout(loadCoins,12000);
 }
 async function start(){
   const my=++gen;tfSec=TFS[$('tf').value]||900;try{localStorage.setItem('rTf',$('tf').value)}catch(e){}
@@ -189,13 +198,12 @@ function draw(s){
   s.ended.filter(e=>e.max>=minUsd&&e.end>=t0&&Math.abs(e.dist||0)<=3).slice(0,25).forEach((e,i)=>{
     line('e'+e.first+e.side+e.px,{color:e.state==='spoof'?'rgba(192,132,252,.85)':'rgba(148,163,184,.55)',lineWidth:e.state==='spoof'?2:1,lineStyle:e.state==='spoof'?2:0},e.px,e.first,e.end);});
   if(showStops)swings().forEach(st=>line('s'+st.t+st.time,{color:st.t==='L'?'rgba(56,189,248,.6)':'rgba(251,146,60,.6)',lineWidth:1,lineStyle:1,lastValueVisible:true,title:'ستوب؟'},st.px,st.time,right));
-  if(s.crash){const b=s.crash.price*0.97;
-    line('cb',{color:'#2dd4bf',lineWidth:2,lineStyle:2,lastValueVisible:true,title:'شراء −3%'},b,s.crash.t,right);
-    line('ct',{color:'rgba(45,212,191,.6)',lineWidth:1,lineStyle:2,lastValueVisible:true,title:'هدف'},b*1.03,s.crash.t,right);
-    line('cs',{color:'rgba(248,113,113,.7)',lineWidth:1,lineStyle:2,lastValueVisible:true,title:'وقف'},b*0.95,s.crash.t,right);
-    $('crashbox').style.display='block';
-    $('crashbox').textContent=`🔻 ${s.sym} نازلة ${s.crash.chg.toFixed(1)}% خلال 24 ساعة. حسب استراتيجية الانهيار: شراء مقترح ${b.toPrecision(5)}، هدف ${(b*1.03).toPrecision(5)}، وقف ${(b*0.95).toPrecision(5)}. معلومة ورقية، مش أمر شراء.`;
+  if(s.crash){$('crashbox').style.display='block';
+    $('crashbox').textContent=`🔻 ${s.sym} نازلة ${s.crash.chg.toFixed(1)}% خلال 24 ساعة. للمراقبة فقط: شراء الانهيارات فشل باختبار 3 سنوات، فما في سعر شراء مقترح.`;
   }else $('crashbox').style.display='none';
+  if(s.vol){$('volb').style.display='block';
+    $('volb').innerHTML=`⚡ <b>تنبيه حركة قوية</b> على ${esc(s.sym)}: سيولة ${s.vol.side==='b'?'الشراء':'البيع'} ضمن 1% انسحبت ${s.vol.drop}% خلال دقيقتين (قبل ${age(now-s.vol.t)}). متوقع حركة أكبر من العادي بالساعة الجاية، <b>والاتجاه غير معروف</b> — لا تدخل على أساسها وحدها، وانتبه للستوب.`;
+  }else $('volb').style.display='none';
   if(cg){(cg.below||[]).forEach((v,i)=>line('cgb'+i,{color:'rgba(244,114,182,.95)',lineWidth:2,lineStyle:0,lastValueVisible:true,title:'تصفيات CG تحت'},v,cg.t,right));
          (cg.above||[]).forEach((v,i)=>line('cga'+i,{color:'rgba(253,224,71,.95)',lineWidth:2,lineStyle:0,lastValueVisible:true,title:'تصفيات CG فوق'},v,cg.t,right));}
   for(const [id,x] of segs)if(!x.seen){chart.removeSeries(x.s);segs.delete(id);}
@@ -215,12 +223,19 @@ async function loadEvents(){
       `<tr><td>${new Date(e.end*1000).toLocaleTimeString('ar',{hour:'2-digit',minute:'2-digit'})}</td><td>${e.state==='spoof'?'🟣 كذاب':'⚫ اتأكل'}</td><td class="n">${esc(e.px)}</td><td>${e.side==='b'?'شراء':'بيع'}</td><td class="n">${fmt$(e.max)}</td><td>${age(e.end-e.first)}</td></tr>`).join(''):'<tr><td colspan="6">لسا ما في</td></tr>');
   }catch(e){}
 }
+async function loadTrend(){try{const L=await api('/r/api/trend'+(SYM?'?sym='+SYM:''));
+  $('trend').innerHTML=L.map(d=>d.error?`<div class="tr">${esc(d.sym)}: ${esc(d.error)}</div>`:
+   `<div class="tr ${d.up?'up':'dn'}"><b>${d.up?'🟢':'🔴'} ${esc(d.sym)}</b> ${d.up?'فوق':'تحت'} متوسط 50 يوم <bdi dir="ltr" class="${d.dist>=0?'pos':'neg'}">${d.dist>=0?'+':''}${d.dist}%</bdi><br><span class="st">${d.up?'وقت احتفاظ':'وقت انتظار'} · من ${d.days}${d.days_capped?'+':''} يوم · حسب آخر إغلاق يومي</span></div>`).join('');}catch(e){}}
+async function loadVerdict(){try{const v=await api('/r/api/verdict');
+  $('verd').innerHTML='<tr><th>الحدث</th><th>عدد</th><th>الفرق بعد ساعة</th><th>الحكم</th></tr>'+(v.rows.length?v.rows.map(r=>
+    `<tr><td>${esc(r.name)}</td><td class="n">${r.n}</td><td class="n ${r.excess60>=0?'pos':'neg'}">${r.excess60>=0?'+':''}${r.excess60}% ±${r.se}</td><td>${esc(r.verdict)}</td></tr>`).join(''):'<tr><td colspan="4">لسا البيانات قليلة</td></tr>');
+  $('verdn').textContent=v.note+(v.vol&&v.vol.n?` · تنبيهات الحركة القوية: ${v.vol.n}، متوسط الحركة بعدها ${v.vol.absmove60}% (بأي اتجاه).`:'');}catch(e){}}
 async function loadHealth(){try{const h=await api('/r/api/health');
   $('health').textContent=`المسجّل شغال من ${h.uptime_min} دقيقة · ${h.synced}/${h.watched} عملة متزامنة من ${h.halal} مباحة · ${h.events} حدث مسجّل · ذاكرة ${h.rss_mb}MB · تلجرام ${h.telegram?'✓':'✗'} · CoinGlass ${h.coinglass?'✓':'✗'}`;}catch(e){}}
 $('tf').onchange=start;$('sens').onchange=()=>{};
 $('stops').onclick=()=>{showStops=!showStops;$('stops').textContent='الستوبات: '+(showStops?'ظاهرة':'مخفية');};
 (async()=>{const L=await loadCoins();if(!SYM&&L.length)SYM=L[0].sym;if(SYM&&!L.some(c=>c.sym===SYM))await pick(SYM);else{await loadCoins();start();}
-  setInterval(loadCoins,15000);setInterval(loadEvents,10000);setInterval(loadHealth,30000);loadEvents();loadHealth();})();
+  setInterval(loadCoins,15000);setInterval(loadEvents,10000);setInterval(loadHealth,30000);setInterval(loadTrend,600000);setInterval(loadVerdict,1800000);loadEvents();loadHealth();loadTrend();loadVerdict();})();
 }
 </script>
 </body>
