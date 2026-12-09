@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>المحفظة الورقية · فاندنج سالب</title>
+<style>
+:root{--bg:#070b14;--card:#0f172a;--line:#1e293b;--tx:#e2e8f0;--mut:#94a3b8}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.6 system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif}
+main{max-width:1000px;margin:auto;padding:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:12px}
+h1{font-size:20px;margin:6px 0 10px}h3{margin:0 0 8px;font-size:16px}
+.kp{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}
+.k{background:#0b1222;border:1px solid var(--line);border-radius:12px;padding:8px 10px}.k b{display:block;font-size:20px}
+.k span{color:var(--mut);font-size:13px}
+.box{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}th{color:var(--mut);font-weight:600}
+.pos{color:#34d399}.neg{color:#f87171}.mut{color:var(--mut)}.n{font-variant-numeric:tabular-nums;direction:ltr;unicode-bidi:isolate}
+.note{color:var(--mut);font-size:13.5px;margin:6px 0}
+.st{padding:8px 10px;border-radius:10px;margin-bottom:10px;font-size:14px}
+.ok{background:#052e1b;border:1px solid #10b981}.bad{background:#2a0b0b;border:1px solid #ef4444}.wait{background:#1f1a05;border:1px solid #f59e0b}
+</style></head><body><main>
+<h1>🧪 المحفظة الورقية · استراتيجية الفاندنج السالب</h1>
+<div id="st" class="st wait">بحمّل…</div>
+<div class="kp" id="kp"></div>
+<div class="card" style="margin-top:12px"><h3>الصفقات المفتوحة</h3><div class="box"><table id="op"></table></div></div>
+<div class="card"><h3>الصفقات المغلقة</h3><div class="box"><table id="cl"></table></div></div>
+<div class="card"><h3>سجل الإشارات (سبب القبول أو الرفض)</h3><div class="box"><table id="sg"></table></div></div>
+<div class="card"><h3>القواعد</h3>
+<p class="note">كل يوم بعد إغلاق الشمعة اليومية (03:02 بتوقيت عمّان): لكل عملة مباحة من الـ46، بنجمع الفاندنج تبع اليوم اللي سكّر. إذا كان أقل من أدنى 2% من آخر 90 يوم، وBTC سكّر فوق متوسط 50 يوم، بنشتري سبوت عند الافتتاح. الأولوية للأكثر سلبية، بحد أقصى 3 صفقات مع بعض، وكل صفقة ثلث المحفظة. الخروج تلقائي بعد 72 ساعة بالضبط، بدون هدف وبدون ستوب، مثل الاختبار.</p>
+<p class="note"><b>شو الحقيقي بالمحاكاة:</b> الأسعار من Binance لحظتها، وسعر التنفيذ محسوب من دفتر الطلبات الحقيقي مستوى بمستوى (يعني الانزلاق حقيقي)، والعمولة 0.1% بكل جهة، والتوقيت نفس توقيت الاختبار.
+<b>شو مش حقيقي:</b> أمرنا ما بيحرّك السوق وما بيوقف بطابور، وإذا وقف السيرفر وقت الخروج بنطلع أول ما يرجع (وبينكتب بالملاحظة). بمبالغ كبيرة على عملات صغيرة، الانزلاق الحقيقي ممكن يكون أكبر.</p>
+<p class="note">اختبار 2022–2026 لنفس القواعد: +350% بالمجموع، أسوأ هبوط −22%، ونص الصفقات تقريبًا رابحة. الربح جاي من صفقات قليلة كبيرة، فتوقّع فترات طويلة بدون ربح. والماضي مش ضمان.</p>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const T=t=>t?new Date(t*1000).toLocaleString('ar-JO',{timeZone:'Asia/Amman',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';
+const P=v=>v==null?'—':`<span class="n ${v>=0?'pos':'neg'}">${v>=0?'+':''}${v}%</span>`;
+async function load(){try{const r=await fetch('/r/api/paper');const d=await r.json();
+ const s=d.status||{};const st=$('st');
+ if(s.error){st.className='st bad';st.textContent='⚠️ '+s.error;}
+ else if(!s.last_run){st.className='st wait';st.textContent='شغّال. أول فحص بيصير بعد إغلاق الشمعة اليومية الجاية (03:02 بتوقيت عمّان).';}
+ else{st.className='st '+(s.btc_up?'ok':'wait');st.textContent=`آخر فحص: ${T(s.last_run)} · يوم ${s.day} · BTC ${s.btc_up?'فوق':'تحت'} متوسط 50 يوم · إشارات: ${s.signals} · اشترينا: ${(s.bought||[]).join('، ')||'ولا شي'}`;}
+ $('kp').innerHTML=[['الرصيد الحالي',`${d.equity.toLocaleString()}$`],['الربح/الخسارة',P(d.ret_pct)],['الكاش',`${d.cash.toLocaleString()}$`],
+  ['صفقات مغلقة',d.trades],['نسبة الربح',d.win_pct==null?'—':d.win_pct+'%'],['البداية',`${d.start_usd.toLocaleString()}$ · ${T(d.started)}`]]
+  .map(([a,b])=>`<div class="k"><span>${a}</span><b>${b}</b></div>`).join('');
+ $('op').innerHTML='<tr><th>العملة</th><th>دخول</th><th>سعر الدخول</th><th>الآن</th><th>المبلغ</th><th>الربح الآن</th><th>الخروج</th></tr>'+(d.open.length?d.open.map(p=>
+  `<tr><td>${esc(p.sym)}</td><td>${T(p.entry_t)}</td><td class="n">${p.entry_px}</td><td class="n">${p.mid??'—'}</td><td class="n">${p.cost}$</td><td>${P(p.pnl_pct)}</td><td>${T(p.exit_due)}</td></tr>`).join(''):'<tr><td colspan="7" class="mut">ما في صفقات مفتوحة</td></tr>');
+ $('cl').innerHTML='<tr><th>العملة</th><th>الإشارة</th><th>الفاندنج</th><th>دخول</th><th>خروج</th><th>النتيجة</th><th>ملاحظة</th></tr>'+(d.closed.length?d.closed.map(c=>
+  `<tr><td>${esc(c.sym)}</td><td>${esc(c.signal_day)}</td><td class="n">${(c.funding*100).toFixed(4)}%</td><td class="n">${c.entry_px}</td><td class="n">${c.exit_px}</td><td>${P(+c.pnl_pct.toFixed(2))}</td><td class="mut">${esc(c.note)}</td></tr>`).join(''):'<tr><td colspan="7" class="mut">لسا ما في</td></tr>');
+ $('sg').innerHTML='<tr><th>اليوم</th><th>العملة</th><th>الفاندنج</th><th>حد أدنى 2%</th><th>القرار</th><th>السبب</th></tr>'+(d.signals.length?d.signals.map(g=>
+  `<tr><td>${esc(g.day)}</td><td>${esc(g.sym)}</td><td class="n">${g.funding==null?'':(g.funding*100).toFixed(4)+'%'}</td><td class="n">${g.qline==null?'':(g.qline*100).toFixed(4)+'%'}</td><td>${g.decision==='accept'?'✅ شراء':g.decision==='none'?'—':'❌ رفض'}</td><td>${esc(g.reason)}</td></tr>`).join(''):'<tr><td colspan="6" class="mut">لسا ما صار فحص</td></tr>');
+}catch(e){$('st').className='st bad';$('st').textContent='ما قدرت أحمّل البيانات';}}
+load();setInterval(load,60000);
+</script></body></html>

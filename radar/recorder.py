@@ -488,6 +488,7 @@ def site_buttons(sym=None):
     if sym: rows.append([{'text': f'📈 افتح {sym} على الرادار', 'url': f'{PUBLIC_URL}/radar#{sym}'}])
     rows.append([{'text': '🧭 الرادار', 'url': f'{PUBLIC_URL}/radar'}, {'text': '🎯 CoinGlass', 'url': f'{PUBLIC_URL}/cg'},
                  {'text': '🔻 الانهيار', 'url': f'{PUBLIC_URL}/crash/'}])
+    rows.append([{'text': '🧪 المحفظة الورقية', 'url': f'{PUBLIC_URL}/paper'}])
     return {'inline_keyboard': rows}
 
 def tg(text, kind='info', sym='', buttons=None):
@@ -733,11 +734,11 @@ async def h_health(req):
 NAV = ('<div id="zpsnav" style="position:sticky;top:0;z-index:9999;display:flex;gap:6px;overflow-x:auto;padding:8px 10px;'
        'background:#020617;border-bottom:1px solid #1e293b;font:600 15px system-ui;direction:rtl">'
        '<a href="/radar" style="{a1}">🧭 رادار الأوردر بوك</a><a href="/cg" style="{a2}">🎯 مركز CoinGlass</a>'
-       '<a href="/crash/" style="{a3}">🔻 استراتيجية الانهيار</a></div>')
+       '<a href="/crash/" style="{a3}">🔻 استراتيجية الانهيار</a><a href="/paper" style="{a4}">🧪 الورقي: فاندنج</a></div>')
 def nav(active):
     on = 'flex:none;padding:8px 12px;border-radius:9px;text-decoration:none;color:#04101f;background:#38bdf8'
     off = 'flex:none;padding:8px 12px;border-radius:9px;text-decoration:none;color:#cbd5e1;background:#0f172a;border:1px solid #1e293b'
-    return NAV.format(a1=on if active == 1 else off, a2=on if active == 2 else off, a3=on if active == 3 else off)
+    return NAV.format(a1=on if active == 1 else off, a2=on if active == 2 else off, a3=on if active == 3 else off, a4=on if active == 4 else off)
 
 def with_nav(html, active):
     k = html.find('<body')
@@ -856,27 +857,35 @@ async def url_watch_loop():
         except Exception as e: log.warning('url watch: %s', e)
         await asyncio.sleep(20)
 
+PAPER = None
+async def h_paper_page(req):
+    return web.Response(text=with_nav((BASE / 'web' / 'paper.html').read_text(encoding='utf-8'), 4), content_type='text/html')
+async def h_paper(req):
+    return j(await PAPER.api())
+
 async def go_radar(req): raise web.HTTPFound('/radar')
 async def go_crash(req): raise web.HTTPFound('/crash/')
 
 async def main():
-    global http
+    global http, PAPER
     http = aiohttp.ClientSession(trust_env=True)
     app = web.Application(middlewares=[auth_mw], client_max_size=2 * 1024 * 1024)
     app.add_routes([
         web.get('/', go_radar), web.get('/radar', h_radar),
         web.get('/crash', go_crash), web.get('/crash/', h_crash), web.get('/crash/{f}', h_crash),
-        web.get('/cg', h_cg_page),
+        web.get('/cg', h_cg_page), web.get('/paper', h_paper_page), web.get('/r/api/paper', h_paper),
         web.get('/r/api/coins', h_coins), web.get('/r/api/search', h_search), web.post('/r/api/watch', h_watch),
         web.get('/r/api/candles', h_candles), web.get('/r/api/state', h_state), web.get('/r/api/events', h_events),
         web.get('/r/api/coinglass', h_cg), web.get('/r/api/trend', h_trend), web.get('/r/api/verdict', h_verdict), web.get('/r/api/stats', h_stats), web.get('/r/api/health', h_health),
         web.post('/r/api/admin/update', h_admin_update), web.get('/r/api/admin/logs', h_admin_logs), web.get('/r/api/admin/export', h_admin_export),
         web.route('*', '/api/{tail:.*}', h_cg_proxy)])
+    import funding_paper
+    PAPER = funding_paper.Paper({'db': db, 'log': log, 'E': E, 'HALAL': lambda: HALAL, 'rest': rest, 'tg': tg, 'http': lambda: http})
     runner = web.AppRunner(app, access_log=None); await runner.setup()
     await web.TCPSite(runner, HOST, PORT).start()
     log.info('web on http://%s:%d  | %d permitted coins | telegram=%s coinglass=%s', HOST, PORT, len(HALAL), bool(TG_TOKEN and TG_CHAT), bool(COINGLASS_URL))
     tg(f'✅ رادار الأوردر بوك اشتغل · كشف الانهيار على {len(HALAL)} عملة مباحة · أوردر بوك لأعلى {MAX_WATCH} عملة فوليوم', 'start')
-    tasks = [snapshot_worker(), analyse_loop(), outcome_loop(), watch_loop(), depth_ws(), ticker_ws(), tg_worker(), cg_log_loop(), url_watch_loop(), crash_summary_loop(), guard_loop(), trend_loop()]
+    tasks = [snapshot_worker(), analyse_loop(), outcome_loop(), watch_loop(), depth_ws(), ticker_ws(), tg_worker(), cg_log_loop(), url_watch_loop(), crash_summary_loop(), guard_loop(), trend_loop(), PAPER.loop()]
     await asyncio.gather(*tasks)
 
 if __name__ == '__main__':
