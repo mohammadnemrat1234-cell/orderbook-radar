@@ -7,7 +7,7 @@ import asyncio, json, math, time, datetime as dt
 UNIVERSE = ['ADA', 'ALGO', 'APT', 'AR', 'ARB', 'ATOM', 'AVAX', 'BCH', 'BIO', 'BTC', 'CHZ', 'DASH', 'DOGE', 'DOT', 'EIGEN',
             'ETC', 'ETH', 'FET', 'FIL', 'HBAR', 'ICP', 'KITE', 'LINK', 'LTC', 'NEAR', 'OP', 'ORDI', 'POL', 'RENDER', 'SEI',
             'SOL', 'SUI', 'TAO', 'TIA', 'TON', 'TRX', 'VIRTUAL', 'WLD', 'XLM', 'XPL', 'XRP', 'ZAMA', 'ZEC', 'ZEN', 'ZK', 'ZRO']
-FAPI = 'https://fapi.binance.com'
+FAPI_HOSTS = ['https://fapi.binance.com', 'https://fapi1.binance.com', 'https://fapi2.binance.com', 'https://fapi3.binance.com']  # global Binance (not binance.us)
 SLOTS = 3; FEE = 0.001; Q = 0.02; LOOKBACK = 90; MIN_DAYS = 60; SMA = 50
 HOLD_SEC = 3 * 86400          # entry at day open (00:00 UTC) -> exit at 00:00 UTC three days later (= close of 3rd daily candle)
 LATE_MAX = 2 * 3600           # if the server was down at the open, still enter up to 2h late, never later
@@ -58,15 +58,21 @@ class Paper:
     def cash(self): return float(self.kv('paper_cash'))
     def universe(self): return [s for s in UNIVERSE if s in self.c['HALAL']()]
 
-    async def get(self, url):
-        async with self.c['http']().get(url, timeout=__import__('aiohttp').ClientTimeout(total=20)) as r:
-            if r.status != 200: raise RuntimeError(f'{r.status} {url.split("?")[0]}')
-            return await r.json()
+    async def get(self, path):
+        last = None
+        for h in FAPI_HOSTS:
+            try:
+                async with self.c['http']().get(h + path, timeout=__import__('aiohttp').ClientTimeout(total=20), allow_redirects=False) as r:
+                    if r.status == 200: return await r.json()
+                    last = f'{r.status} {h}'
+            except Exception as e:
+                last = f'{type(e).__name__} {h}'
+        raise RuntimeError(last)
 
     async def funding_days(self, sym, end_day):
         """Daily sums of funding for the LOOKBACK days ending end_day (inclusive)."""
         t1 = day_start(end_day) + DAY; t0 = t1 - (LOOKBACK + 5) * DAY
-        rows = await self.get(f'{FAPI}/fapi/v1/fundingRate?symbol={sym}USDT&startTime={t0*1000}&endTime={t1*1000-1}&limit=1000')
+        rows = await self.get(f'/fapi/v1/fundingRate?symbol={sym}USDT&startTime={t0*1000}&endTime={t1*1000-1}&limit=1000')
         days = {}
         for r in rows:
             d = utc_day(r['fundingTime'] // 1000); days[d] = days.get(d, 0.0) + float(r['fundingRate'])
