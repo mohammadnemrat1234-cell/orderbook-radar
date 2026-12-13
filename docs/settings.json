@@ -1,5 +1,6 @@
 {
   "channel_on": true,
+  "timeframes": ["5m", "15m", "30m", "1h", "4h"],
   "min_strength": 4,
   "min_stop_loss": 1,
   "max_stop_loss": 4,

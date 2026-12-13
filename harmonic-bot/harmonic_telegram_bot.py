@@ -841,7 +841,8 @@ CHAT_ID = os.environ.get('TG_CHAT') or '-1005889053996'
 CHANNEL_LINK = 'https://t.me/Suhaib_HSI_Signals_bot'
 SITE_URL = 'https://mohammadnemrat1234-cell.github.io/orderbook-radar/'   # signal page (GitHub Pages)
 FREECHART_LAYOUT = 'l_73991f5a-8616-4896-a6bf-72edab07eeeb'
-TIMEFRAMES = ['1h']                  # e.g. ['15m'] or ['1h','4h']
+TIMEFRAMES = ['5m', '15m', '30m', '1h', '4h']   # can be changed from the website settings page
+ALLOWED_TFS = ('5m', '15m', '30m', '1h', '4h')
 DIRECTION = 'Bullish Patterns'       # APEX is sent for bullish (spot) patterns only
 PROSPECTIVE_THRESHOLD = 1.0
 MIN_STRENGTH = 4                     # only strength 4, 5, 6
@@ -983,13 +984,16 @@ def _validated(j):
     num('apex_near_pct', 0.05, 10); num('apex_stop_target', 1, 7, int); num('apex_min_gap_min', 1, 1440, int)
     num('catchup_hours', 0, 48); num('trade_usdt', 6, 100000); num('max_open_trades', 1, 50, int)
     num('daily_max_loss_usdt', 0.5, 1000000)
+    if isinstance(j.get('timeframes'), list):
+        tfs = [x for x in ALLOWED_TFS if x in j['timeframes']]
+        if tfs: out['timeframes'] = tfs
     return out
 
 def refresh_remote_settings(force=False):
     """Read the settings saved from the website. Checked every 5 minutes; never crashes the bot."""
     global _remote_last, _remote_checked, CHANNEL_ON, UPGRADE_ALERTS, TRADING_ON, VISIBLE_PATTERNS
     global MIN_STRENGTH, MIN_STOP_LOSS, MAX_STOP_LOSS, MINIMUM_RRR, PROSPECTIVE_THRESHOLD
-    global APEX_NEAR_PCT, APEX_STOP_TARGET, APEX_MIN_GAP_MIN, CATCHUP_HOURS_ON_START, TRADE_USDT, MAX_OPEN_TRADES, DAILY_MAX_LOSS_USDT
+    global TIMEFRAMES, APEX_NEAR_PCT, APEX_STOP_TARGET, APEX_MIN_GAP_MIN, CATCHUP_HOURS_ON_START, TRADE_USDT, MAX_OPEN_TRADES, DAILY_MAX_LOSS_USDT
     if not USE_REMOTE_SETTINGS or (not force and time.time() - _remote_checked < 300): return
     _remote_checked = time.time()
     j = None
@@ -1007,7 +1011,7 @@ def refresh_remote_settings(force=False):
     if not first: _qual_reset = True     # new filters: don't post every old pattern that now happens to qualify
     CHANNEL_ON = v.get('channel_on', CHANNEL_ON); UPGRADE_ALERTS = v.get('upgrade_alerts', UPGRADE_ALERTS)
     TRADING_ON = v.get('trading_on', TRADING_ON); VISIBLE_PATTERNS = v.get('patterns', VISIBLE_PATTERNS)
-    MIN_STRENGTH = v.get('min_strength', MIN_STRENGTH)
+    MIN_STRENGTH = v.get('min_strength', MIN_STRENGTH); TIMEFRAMES = list(v.get('timeframes', TIMEFRAMES))
     MIN_STOP_LOSS = v.get('min_stop_loss', MIN_STOP_LOSS); MAX_STOP_LOSS = v.get('max_stop_loss', MAX_STOP_LOSS)
     MINIMUM_RRR = v.get('minimum_rrr', MINIMUM_RRR); PROSPECTIVE_THRESHOLD = v.get('prospective_threshold', PROSPECTIVE_THRESHOLD)
     APEX_NEAR_PCT = v.get('apex_near_pct', APEX_NEAR_PCT); APEX_STOP_TARGET = v.get('apex_stop_target', APEX_STOP_TARGET)
@@ -1015,7 +1019,7 @@ def refresh_remote_settings(force=False):
     if not os.environ.get('TRADE_USDT_LOCK'):
         TRADE_USDT = v.get('trade_usdt', TRADE_USDT); MAX_OPEN_TRADES = v.get('max_open_trades', MAX_OPEN_TRADES)
         DAILY_MAX_LOSS_USDT = v.get('daily_max_loss_usdt', DAILY_MAX_LOSS_USDT)
-    txt = (f'القناة: {"تعمل" if CHANNEL_ON else "متوقفة"} | القوة {MIN_STRENGTH}+ | الستوب {MIN_STOP_LOSS:g}%–{MAX_STOP_LOSS:g}% | RRR {MINIMUM_RRR} | '
+    txt = (f'القناة: {"تعمل" if CHANNEL_ON else "متوقفة"} | الفريمات: {" ".join(TIMEFRAMES)} | القوة {MIN_STRENGTH}+ | الستوب {MIN_STOP_LOSS:g}%–{MAX_STOP_LOSS:g}% | RRR {MINIMUM_RRR} | '
            f'Threshold {PROSPECTIVE_THRESHOLD:g} | APEX {APEX_NEAR_PCT:g}% حتى T{APEX_STOP_TARGET} | تنبيه ارتفاع القوة: {"نعم" if UPGRADE_ALERTS else "لا"} | '
            f'النماذج: {len(VISIBLE_PATTERNS or NAMES)}/8 | التداول: {"يعمل" if TRADING_ON else "موقوف"} {TRADE_USDT:g}$ × {MAX_OPEN_TRADES}')
     log(('Website settings: ' if first else 'Website settings CHANGED: ') + txt)
@@ -1288,7 +1292,7 @@ def _safe_fetch(sym, tf, now_ms):
     try: closed_candles(sym, tf, now_ms)
     except Exception as e: log(f'{sym} {tf}: fetch error {e}')
 
-def run_cycle(tfs, ticks, state, catchup_hours=0):
+def run_cycle(tfs, ticks, state, catchup_hours=0, bars=None):
     global _qual_reset
     refresh_remote_settings(force=True)
     if _qual_reset:
@@ -1302,6 +1306,7 @@ def run_cycle(tfs, ticks, state, catchup_hours=0):
             list(ex.map(lambda s: _safe_fetch(s, tf, now_ms), list(ticks)))
         for sym, tick in ticks.items():
             cb = max(CATCHUP_BARS, int(round(catchup_hours * 3_600_000 / TF_MS[tf]))) if catchup_hours else CATCHUP_BARS
+            if bars and bars.get(tf): cb = max(cb, bars[tf])     # candles skipped while a long cycle was running
             try: total += scan_symbol(sym, tf, tick, now_ms, state, cb)
             except Exception as e: log(f'{sym} {tf}: error {e}')
         log(f'{tf}: scanned {len(ticks)} coins, prospective alerts this cycle: {total}')
@@ -1785,23 +1790,29 @@ def run_bot(first=True):
     ensure_trader(state)
     ensure_monitor(state)
     log(f'Start-up scan: also sending still-valid signals from the last {CATCHUP_HOURS_ON_START} hours (missed while down)')
+    now_ms = int(time.time() * 1000)
+    last_done = {tf: ((now_ms - 4000) // TF_MS[tf]) * TF_MS[tf] for tf in TIMEFRAMES}   # before the (long) start-up scan
     run_cycle(TIMEFRAMES, ticks, state, catchup_hours=CATCHUP_HOURS_ON_START)
     last_info = time.time()
     while True:
-        now = time.time() * 1000
-        step = min(TF_MS[tf] for tf in TIMEFRAMES)
-        wake = (now // step + 1) * step + 4000
-        while time.time() * 1000 < wake:                       # sleep in short steps and keep the monitor alive
-            ensure_monitor(state); ensure_trader(state)
-            time.sleep(max(1, min(30, (wake - time.time() * 1000) / 1000)))
         now_ms = int(time.time() * 1000)
-        due = [tf for tf in TIMEFRAMES if (now_ms - 4000) % TF_MS[tf] < 60_000]
+        tfs = [tf for tf in TIMEFRAMES if tf in TF_MS]
+        bound = {tf: ((now_ms - 4000) // TF_MS[tf]) * TF_MS[tf] for tf in tfs}
+        due = [tf for tf in tfs if bound[tf] > last_done.get(tf, bound[tf] - TF_MS[tf] - 1)]
+        if not due:                                            # sleep in short steps and keep the monitor alive
+            step = min(TF_MS[tf] for tf in tfs)
+            wake = (now_ms // step + 1) * step + 4000
+            while time.time() * 1000 < wake:
+                ensure_monitor(state); ensure_trader(state)
+                time.sleep(max(1, min(30, (wake - time.time() * 1000) / 1000)))
+            continue
         if time.time() - last_info > 12 * 3600:
             try: ticks = symbols_and_ticks(); last_info = time.time()
             except Exception as e: log(f'exchangeInfo refresh failed: {e}')
-        if due:
-            try: run_cycle(due, ticks, state)
-            except Exception as e: log(f'cycle error (continuing): {e!r}')
+        bars = {tf: max(1, min(12, int((bound[tf] - last_done[tf]) // TF_MS[tf]))) if tf in last_done else 1 for tf in due}
+        try: run_cycle(due, ticks, state, bars=bars)
+        except Exception as e: log(f'cycle error (continuing): {e!r}')
+        for tf in due: last_done[tf] = bound[tf]
 
 def main():
     """Supervisor: if anything fails (internet, Binance, Telegram, a bug), wait and start again by itself."""

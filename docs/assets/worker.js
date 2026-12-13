@@ -5,7 +5,7 @@
 importScripts('engine.js?v=11');
 const H = self.HSI;
 const API = 'https://data-api.binance.vision/api/v3';
-const TF_MS = { '15m': 9e5, '30m': 18e5, '1h': 36e5, '2h': 72e5, '4h': 144e5, '1d': 864e5 };
+const TF_MS = { '5m': 3e5, '15m': 9e5, '30m': 18e5, '1h': 36e5, '2h': 72e5, '4h': 144e5, '1d': 864e5 };
 let TF = '1h', STEP = 36e5, OFFSET = 0, CFG = {}, COINS = [], ticks = {}, quoteVol = {};
 const store = new Map();                  // sym -> [[openTime, o, h, l, c, v], ...] closed candles only
 const MAX_KEEP = 4000;                    // up to ~166 days of 1h history per coin on this device
