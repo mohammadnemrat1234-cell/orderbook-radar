@@ -1070,7 +1070,7 @@ def load_state():
     try:
         with open(STATE_FILE) as f: st = json.load(f)
     except Exception: st = {}
-    st.setdefault('sent', {}); st.setdefault('track', {})
+    st.setdefault('sent', {}); st.setdefault('track', {}); st.setdefault('trades', {})
     return st
 
 def save_state(state):
@@ -1078,6 +1078,7 @@ def save_state(state):
         cutoff = time.time() - 60 * 86400
         state['sent'] = {k: v for k, v in state['sent'].items() if v > cutoff}
         state['track'] = {k: v for k, v in state['track'].items() if v['state'] != 'done' or v['created'] > cutoff}
+        state['trades'] = {k: v for k, v in state.get('trades', {}).items() if v['state'] != 'closed' or v.get('closed_ms', 0) / 1000 > cutoff}
         with open(STATE_FILE + '.tmp', 'w') as f: json.dump(state, f)
         os.replace(STATE_FILE + '.tmp', STATE_FILE)
 
@@ -1195,6 +1196,7 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS):
                             last_min=info['formed_close_ms'], near_min=None, created=time.time())
                 state['track'][key] = info
         log_track('prospective', info)
+        trader_on_signal(info, state)
     return sent
 
 def _safe_fetch(sym, tf, now_ms):
@@ -1286,6 +1288,377 @@ def monitor_loop(state):
         time.sleep(POLL_SEC)
 
 
+
+# =====================================================================
+#  REAL TRADING (Binance Spot) — OFF unless BINANCE_KEY + BINANCE_SECRET are set
+#  For every NEW bullish signal sent to the channel:
+#    * limit BUY at ENTRY 1 (half of TRADE_USDT) and at ENTRY 2 (other half)
+#    * as soon as anything fills, the coins are protected ON BINANCE by OCO orders
+#      (take-profit + stop-loss), so the stop works even if the bot is offline:
+#        half -> TP at T1 , other half -> TP at T7 , both with stop at SL
+#    * trailing like the V26 indicator: after T1 the stop moves to ENTRY 1,
+#      after T3 to T1, after T4 to T2 ... ; after T1 an unfilled ENTRY 2 is cancelled
+#    * entries never filled are cancelled when price reaches T4, when the indicator
+#      invalidates the pattern, or after MAX_TRACK_DAYS
+#  Safety: max open trades, daily loss limit, only coins of the permitted list,
+#  never sells more than the bot itself bought (your other coins are untouched).
+# =====================================================================
+import hmac, hashlib
+
+BINANCE_KEY = os.environ.get('BINANCE_KEY', '').strip()
+BINANCE_SECRET = os.environ.get('BINANCE_SECRET', '').strip()
+TRADE_TESTNET = os.environ.get('BINANCE_TESTNET', '0') == '1'   # 1 = Binance Spot Testnet (fake money)
+TRADE_USDT = float(os.environ.get('TRADE_USDT', '50'))           # USDT per signal (half at E1, half at E2)
+MAX_OPEN_TRADES = int(os.environ.get('MAX_OPEN_TRADES', '3'))
+DAILY_MAX_LOSS_USDT = float(os.environ.get('DAILY_MAX_LOSS_USDT', '15'))  # stop opening new trades for the day after this loss
+TRADE_CHAT_ID = os.environ.get('TRADE_CHAT_ID', '')               # your private chat with the bot ('' = auto-detect after /start)
+TRADE_POLL_SEC = 20
+STOP_LIMIT_SLIP = 0.5        # stop-limit sell price this % below the stop trigger
+EMERGENCY_GAP = 1.5          # price this % under the stop and coins still unsold -> market sell
+TRADE_BASE = 'https://testnet.binance.vision' if TRADE_TESTNET else 'https://api.binance.com'
+TRADING = bool(BINANCE_KEY and BINANCE_SECRET)
+_time_offset = 0
+_filters = {}
+_trader = None
+
+
+class BinanceError(Exception):
+    def __init__(self, status, code, msg):
+        super().__init__(f'HTTP {status} code {code}: {msg}'); self.status, self.code, self.msg = status, code, msg
+
+
+def bapi(method, path, params=None, signed=True):
+    """Signed (or public) request to the trading API. The only function that talks to Binance for trading."""
+    params = dict(params or {})
+    headers = {'X-MBX-APIKEY': BINANCE_KEY}
+    for attempt in range(4):
+        p = dict(params)
+        if signed:
+            p['timestamp'] = int(time.time() * 1000 + _time_offset); p['recvWindow'] = 10000
+            q = urllib.parse.urlencode(p)
+            q += '&signature=' + hmac.new(BINANCE_SECRET.encode(), q.encode(), hashlib.sha256).hexdigest()
+        else:
+            q = urllib.parse.urlencode(p)
+        url = f'{TRADE_BASE}{path}'
+        data = None
+        if method == 'GET' or method == 'DELETE': url += '?' + q
+        else: data = q.encode()
+        req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors='ignore')
+            try: j = json.loads(body); code, msg = j.get('code'), j.get('msg', body)
+            except Exception: code, msg = None, body
+            if e.code in (418, 429):
+                time.sleep(int(e.headers.get('Retry-After', 30))); continue
+            if code == -1021: sync_time(); continue                      # clock drift
+            if e.code >= 500 and attempt < 3: time.sleep(2); continue
+            raise BinanceError(e.code, code, msg)
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            if attempt == 3: raise
+            time.sleep(3)
+    raise BinanceError(0, None, 'too many retries')
+
+
+def sync_time():
+    global _time_offset
+    try: _time_offset = bapi('GET', '/api/v3/time', signed=False)['serverTime'] - int(time.time() * 1000)
+    except Exception as e: log(f'time sync failed: {e}')
+
+
+def load_filters():
+    info = bapi('GET', '/api/v3/exchangeInfo', {'permissions': 'SPOT'}, signed=False)
+    allowed = {c + 'USDT' for c in COINS if c not in STABLES}
+    for s in info['symbols']:
+        if s['symbol'] not in allowed or s['quoteAsset'] != 'USDT': continue
+        f = {x['filterType']: x for x in s['filters']}
+        mn = f.get('NOTIONAL', f.get('MIN_NOTIONAL', {})).get('minNotional', '5')
+        _filters[s['symbol']] = {'base': s['baseAsset'], 'status': s['status'],
+                                 'tick': float(f['PRICE_FILTER']['tickSize']), 'step': float(f['LOT_SIZE']['stepSize']),
+                                 'min_qty': float(f['LOT_SIZE']['minQty']), 'min_notional': float(mn),
+                                 'oco': s.get('ocoAllowed', True) or s.get('otoAllowed', True)}
+
+
+def _dec(step):
+    s = f'{step:.12f}'.rstrip('0')
+    return len(s.split('.')[1]) if '.' in s else 0
+
+def fmt_qty(sym, q):
+    st = _filters[sym]['step']; q = int(q / st + 1e-9) * st          # always round DOWN
+    return f'{q:.{_dec(st)}f}'
+
+def fmt_px(sym, p, up=False):
+    tk = _filters[sym]['tick']
+    n = p / tk; n = int(n + (1 - 1e-9)) if up else int(n + 1e-9)
+    return f'{n * tk:.{_dec(tk)}f}'
+
+def sellable(sym, q, price):
+    f = _filters[sym]; q = float(fmt_qty(sym, q))
+    return q >= f['min_qty'] and q * price >= f['min_notional'] * 1.02
+
+
+def tg_private(text):
+    global TRADE_CHAT_ID
+    if not TRADE_CHAT_ID:
+        try:
+            ups = http_json(f'https://api.telegram.org/bot{BOT_TOKEN}/getUpdates?allowed_updates=%5B%22message%22%5D')
+            ids = [u['message']['chat']['id'] for u in ups.get('result', []) if u.get('message', {}).get('chat', {}).get('type') == 'private']
+            if ids: TRADE_CHAT_ID = str(ids[-1]); log(f'Trade notifications go to private chat {TRADE_CHAT_ID}')
+        except Exception: pass
+    log('[TRADE] ' + text.replace('\n', ' | '))
+    if not TRADE_CHAT_ID: return
+    try:
+        http_json(f'https://api.telegram.org/bot{BOT_TOKEN}/sendMessage',
+                  json.dumps({'chat_id': TRADE_CHAT_ID, 'text': text}).encode(), headers={'Content-Type': 'application/json'})
+    except Exception as e: log(f'private telegram failed: {e}')
+
+
+def trading_startup_check():
+    """Returns True when real trading can run. Explains the problem in Arabic otherwise."""
+    if not TRADING: return False
+    sync_time()
+    try:
+        acc = bapi('GET', '/api/v3/account', {'omitZeroBalances': 'true'})
+    except BinanceError as e:
+        if e.status == 451:
+            why = 'باينانس ترفض هذا الموقع الجغرافي (غالباً كولاب يعمل من أمريكا). شغّل البوت على السيرفر.'
+        elif e.code in (-2014, -2015, -1022):
+            why = 'مفتاح API أو السكرت غلط، أو IP غير مسموح، أو صلاحية التداول (Spot) غير مفعّلة.'
+        else: why = str(e)
+        tg_private(f'⛔ التداول الحقيقي متوقف\n{why}'); return False
+    except Exception as e:
+        tg_private(f'⛔ التداول الحقيقي متوقف: لا يوجد اتصال بباينانس ({e})'); return False
+    if not acc.get('canTrade', False):
+        tg_private('⛔ التداول الحقيقي متوقف: المفتاح لا يملك صلاحية التداول.'); return False
+    load_filters()
+    usdt = next((float(b['free']) for b in acc['balances'] if b['asset'] == 'USDT'), 0.0)
+    tg_private(f'✅ التداول الحقيقي يعمل{" (Testnet — أموال وهمية)" if TRADE_TESTNET else ""}\n'
+               f'رصيد USDT المتاح: {usdt:.2f}\nلكل إشارة: {TRADE_USDT:g}$ | أقصى صفقات مفتوحة: {MAX_OPEN_TRADES} | '
+               f'حد الخسارة اليومي: {DAILY_MAX_LOSS_USDT:g}$')
+    return True
+
+
+def _today_loss(state):
+    day = datetime.now(TZ_JO).strftime('%Y-%m-%d')
+    return -sum(t.get('pnl', 0) for t in state.get('trades', {}).values()
+                if t.get('closed_day') == day and t.get('pnl', 0) < 0)
+
+
+def trader_on_signal(info, state):
+    """Called once for every new bullish signal that was posted to the channel."""
+    if not (TRADING and TRADING_READY) or info['dir'] != 'Bullish': return
+    sym = info['sym']
+    with LOCK:
+        trades = state.setdefault('trades', {})
+        open_n = sum(1 for t in trades.values() if t['state'] != 'closed')
+        busy = any(t['sym'] == sym and t['state'] != 'closed' for t in trades.values())
+    if sym not in _filters or _filters[sym]['status'] != 'TRADING': return
+    if busy: tg_private(f'ℹ️ {sym}: إشارة جديدة لكن يوجد صفقة مفتوحة على نفس العملة — تم التجاهل'); return
+    if open_n >= MAX_OPEN_TRADES: tg_private(f'ℹ️ {sym}: تم الوصول للحد الأقصى ({MAX_OPEN_TRADES}) من الصفقات المفتوحة — تم التجاهل'); return
+    if _today_loss(state) >= DAILY_MAX_LOSS_USDT: tg_private(f'ℹ️ {sym}: حد الخسارة اليومي وصل — لا صفقات جديدة اليوم'); return
+    try:
+        price = float(bapi('GET', '/api/v3/ticker/price', {'symbol': sym}, signed=False)['price'])
+        if price <= info['sl'] or price >= info['targets'][3]:
+            tg_private(f'ℹ️ {sym}: السعر الحالي ({price:g}) خارج منطقة الصفقة — تم التجاهل'); return
+        acc = bapi('GET', '/api/v3/account', {'omitZeroBalances': 'true'})
+        usdt = next((float(b['free']) for b in acc['balances'] if b['asset'] == 'USDT'), 0.0)
+        if usdt < TRADE_USDT: tg_private(f'⚠️ {sym}: رصيد USDT ({usdt:.2f}) أقل من {TRADE_USDT:g}$ — لم يتم الدخول'); return
+        t = {'key': info['key'], 'sym': sym, 'name': info['name'], 'e1': info['e1'], 'e2': info['e2'], 'sl': info['sl'],
+             'targets': list(info['targets']), 'opened': int(time.time() * 1000), 'state': 'pending',
+             'entries': {}, 'order_ids': [], 'oco': [], 'best_tp': 0, 'recovery': False, 'filled_any': False,
+             'last_min': int(time.time() * 1000) - 60_000, 'plan_sig': None}
+        try:
+            for leg, px in (('e1', info['e1']), ('e2', info['e2'])):
+                qty = fmt_qty(sym, TRADE_USDT / 2 / px)
+                if float(qty) * px < _filters[sym]['min_notional'] * 1.02:
+                    raise RuntimeError('المبلغ صغير جداً لهذه العملة — زد TRADE_USDT')
+                o = bapi('POST', '/api/v3/order', {'symbol': sym, 'side': 'BUY', 'type': 'LIMIT', 'timeInForce': 'GTC',
+                                                   'quantity': qty, 'price': fmt_px(sym, px), 'newOrderRespType': 'RESULT'})
+                t['entries'][leg] = {'id': o['orderId'], 'status': o['status']}; t['order_ids'].append(o['orderId'])
+        except Exception:
+            try: _cancel_entries(t)                                        # never leave half a setup behind
+            except Exception as ex: tg_private(f'⚠️ {sym}: ألغِ أمر الشراء يدوياً من باينانس ({ex})')
+            if t['order_ids']:
+                with LOCK: state['trades'][info['key']] = t                 # keep watching whatever might have filled
+            raise
+        with LOCK: state['trades'][info['key']] = t
+        save_state(state)
+        tg_private(f'🟦 أوامر شراء جديدة: {sym} ({info["name"]})\nدخول 1: {fmt_px(sym, info["e1"])} | دخول 2: {fmt_px(sym, info["e2"])}\n'
+                   f'الستوب: {fmt_px(sym, info["sl"])} | المبلغ: {TRADE_USDT:g}$')
+    except Exception as e:
+        tg_private(f'⚠️ {sym}: فشل وضع أوامر الشراء: {e}')
+
+
+def _cancel_entries(t):
+    for leg, e in t['entries'].items():
+        if e['status'] in ('NEW', 'PARTIALLY_FILLED'):
+            try: bapi('DELETE', '/api/v3/order', {'symbol': t['sym'], 'orderId': e['id']})
+            except BinanceError as ex:
+                if ex.code != -2011: raise                                  # -2011 = already gone
+            e['status'] = 'CANCELED'
+
+def _cancel_ocos(t):
+    for lid in t['oco']:
+        try: bapi('DELETE', '/api/v3/orderList', {'symbol': t['sym'], 'orderListId': lid})
+        except BinanceError as ex:
+            if ex.code != -2011: raise
+    t['oco'] = []; t['plan_sig'] = None
+
+
+def _ledger(t):
+    """What THIS trade bought and sold, from Binance's own fills (never touches the user's other coins)."""
+    fills = bapi('GET', '/api/v3/myTrades', {'symbol': t['sym'], 'startTime': t['opened'] - 5000, 'limit': 1000})
+    ids = set(t['order_ids']); base = _filters[t['sym']]['base']
+    bq = bc = sq = sc = fee_usdt = fee_base = 0.0; first = 10 ** 15; times = {}
+    for f in fills:
+        if f['orderId'] not in ids: continue
+        q, qq = float(f['qty']), float(f['quoteQty'])
+        if f['commissionAsset'] == base: fee_base += float(f['commission'])
+        elif f['commissionAsset'] == 'USDT': fee_usdt += float(f['commission'])
+        if f['isBuyer']:
+            bq += q; bc += qq; ft = int(f.get('time', 0)) or first; first = min(first, ft)
+            times[f['orderId']] = min(times.get(f['orderId'], ft), ft)
+        else: sq += q; sc += qq
+    return {'held': max(0.0, bq - sq - fee_base), 'bought_qty': bq, 'cost': bc, 'sold_qty': sq, 'proceeds': sc, 'fee_usdt': fee_usdt, 'first_fill': first if bq else None, 'fill_times': times}
+
+
+def _market_sell(t, qty):
+    o = bapi('POST', '/api/v3/order', {'symbol': t['sym'], 'side': 'SELL', 'type': 'MARKET', 'quantity': fmt_qty(t['sym'], qty),
+                                       'newOrderRespType': 'RESULT'})
+    t['order_ids'].append(o['orderId'])
+
+
+def _place_oco(t, qty, tp, stop, price):
+    sym = t['sym']
+    if price >= tp: _market_sell(t, qty); return                      # already above the target
+    if price <= stop: _market_sell(t, qty); return                    # already below the stop
+    r = bapi('POST', '/api/v3/orderList/oco', {
+        'symbol': sym, 'side': 'SELL', 'quantity': fmt_qty(sym, qty),
+        'aboveType': 'LIMIT_MAKER', 'abovePrice': fmt_px(sym, tp, up=True),
+        'belowType': 'STOP_LOSS_LIMIT', 'belowStopPrice': fmt_px(sym, stop),
+        'belowPrice': fmt_px(sym, stop * (1 - STOP_LIMIT_SLIP / 100)), 'belowTimeInForce': 'GTC'})
+    t['oco'].append(r['orderListId']); t['order_ids'] += [o['orderId'] for o in r['orders']]
+
+
+def _stop_level(t):
+    T, k = t['targets'], t['best_tp']
+    if k >= 3: return T[k - 3]
+    if k >= 1: return t['e1']
+    if t['recovery']: return t['e2']
+    return t['sl']
+
+
+def _plan(t, held, price):
+    """Wanted protection orders: list of (qty, take_profit, stop)."""
+    stop = _stop_level(t); T = t['targets']
+    if t['best_tp'] == 0 and not t['recovery'] and sellable(t['sym'], held / 2, min(price, stop)) \
+            and sellable(t['sym'], held - float(fmt_qty(t['sym'], held / 2)), min(price, stop)):
+        h1 = float(fmt_qty(t['sym'], held / 2))
+        return [(h1, T[0], stop), (held - h1, T[6], stop)]
+    tp = T[0] if (t['best_tp'] == 0 and not t['recovery']) else T[6]
+    return [(held, tp, stop)]
+
+
+def _close(t, state, why):
+    _cancel_entries(t); _cancel_ocos(t)
+    L = _ledger(t)
+    pnl = L['proceeds'] - L['cost'] - L['fee_usdt'] if t['filled_any'] else 0.0
+    t.update(state='closed', reason=why, pnl=round(pnl, 4), closed_day=datetime.now(TZ_JO).strftime('%Y-%m-%d'),
+             closed_ms=int(time.time() * 1000))
+    if t['filled_any']:
+        pct = 100 * pnl / L['cost'] if L['cost'] else 0
+        tg_private(f'{"✅" if pnl >= 0 else "🔻"} صفقة مغلقة: {t["sym"]}\nالسبب: {why}\nالربح/الخسارة: {pnl:+.2f}$ ({pct:+.2f}%)')
+    else:
+        tg_private(f'⚪️ ألغيت أوامر الشراء: {t["sym"]} — {why}')
+
+
+def trade_step(t, state):
+    sym = t['sym']; T = t['targets']
+    for e in t['entries'].values():
+        if e['status'] in ('NEW', 'PARTIALLY_FILLED'):
+            e['status'] = bapi('GET', '/api/v3/order', {'symbol': sym, 'orderId': e['id']})['status']
+    kl = bapi('GET', '/api/v3/klines', {'symbol': sym, 'interval': '1m', 'startTime': t['last_min'], 'limit': 1000}, signed=False)
+    if not kl: return
+    price = float(kl[-1][4]); hi = max(float(k[2]) for k in kl); t['last_min'] = int(kl[-1][0])
+    L = _ledger(t); held = L['held']
+    entries_open = any(e['status'] in ('NEW', 'PARTIALLY_FILLED') for e in t['entries'].values())
+    if L['bought_qty'] > 0 and not t['filled_any']:
+        t['filled_any'] = True; t['state'] = 'open'
+        t['fill_min'] = (L['first_fill'] // 60_000) * 60_000 + 60_000 if L['first_fill'] and L['first_fill'] < 10 ** 15 else int(kl[-1][0])
+        tg_private(f'🟢 تم الشراء: {sym} الكمية {L["bought_qty"]:g} بمتوسط {L["cost"] / L["bought_qty"]:g}')
+    track = state['track'].get(t['key'], {})
+    if not t['filled_any']:
+        if hi >= T[3]: _close(t, state, 'وصل السعر الهدف 4 قبل الدخول'); return
+        if 'invalidated' in track.get('reason', ''): _close(t, state, 'المؤشر ألغى النموذج'); return
+        if time.time() * 1000 - t['opened'] > MAX_TRACK_DAYS * 86_400_000: _close(t, state, 'انتهت مدة الانتظار'); return
+        if not entries_open: _close(t, state, 'أوامر الشراء لم تعد موجودة'); return
+        return
+    if not sellable(sym, held, price):
+        if entries_open and t['best_tp'] == 0 and price > t['sl']: return   # tiny leftover, still waiting for E2
+        _close(t, state, 'تم بيع الكمية بالكامل'); return
+    # targets reached since the first fill (V26: best target + trailing)
+    prev = t['best_tp']
+    # only prices AFTER the first fill count (minute of the fill excluded: its high may be before the fill)
+    hi = max([float(k[2]) for k in kl if int(k[0]) >= t.get('fill_min', 0)] + [price])
+    for k in range(7, 0, -1):
+        if hi >= T[k - 1]: t['best_tp'] = max(t['best_tp'], k); break
+    e2t = L['fill_times'].get(t['entries'].get('e2', {}).get('id'))
+    if e2t and t['best_tp'] == 0 and not t['recovery']:            # V26 "recovery": back up to E1 AFTER entry 2 filled
+        after = [float(k[2]) for k in kl if int(k[0]) >= (e2t // 60_000) * 60_000 + 60_000] + [price]
+        if max(after) >= t['e1']: t['recovery'] = True
+    if t['best_tp'] > prev: tg_private(f'🎯 {sym}: وصل الهدف {t["best_tp"]} — الستوب الآن عند {fmt_px(sym, _stop_level(t))}')
+    if t['best_tp'] >= 1 and entries_open: _cancel_entries(t); entries_open = False
+    stop = _stop_level(t)
+    if price <= stop * (1 - EMERGENCY_GAP / 100):                       # price jumped through the stop-limit
+        _cancel_ocos(t); L = _ledger(t)
+        if sellable(sym, L['held'], price): _market_sell(t, L['held'])
+        if not entries_open: _close(t, state, 'ستوب (بيع فوري بسعر السوق بعد قفزة سعرية)')
+        return
+    plan = _plan(t, held, price)
+    sig = json.dumps([[fmt_qty(sym, q), fmt_px(sym, tp), fmt_px(sym, s)] for q, tp, s in plan])
+    if sig != t['plan_sig']:
+        _cancel_ocos(t)
+        L = _ledger(t); held = L['held']                               # re-read: something may have filled meanwhile
+        if not sellable(sym, held, price):
+            if not entries_open: _close(t, state, 'تم بيع الكمية بالكامل')
+            return
+        acc = bapi('GET', '/api/v3/account', {'omitZeroBalances': 'true'})
+        free = next((float(b['free']) for b in acc['balances'] if b['asset'] == _filters[sym]['base']), 0.0)
+        held = min(held, free)
+        plan = _plan(t, held, price)
+        for q, tp, s in plan: _place_oco(t, q, tp, s, price)
+        t['plan_sig'] = json.dumps([[fmt_qty(sym, q), fmt_px(sym, tp), fmt_px(sym, s)] for q, tp, s in plan])
+
+
+def trader_loop(state):
+    while True:
+        with LOCK:
+            live = [k for k, t in state.get('trades', {}).items() if t['state'] != 'closed']
+        for k in live:
+            with LOCK: t = json.loads(json.dumps(state['trades'][k]))
+            try:
+                trade_step(t, state)
+            except Exception as e:
+                log(f'trade {t["sym"]}: {e!r}')
+                if isinstance(e, BinanceError) and e.status == 400 and e.code not in (-2011, -2013):
+                    tg_private(f'⚠️ {t["sym"]}: خطأ من باينانس: {e.msg}')
+            with LOCK: state['trades'][k] = t
+            time.sleep(0.3)
+        if live: save_state(state)
+        time.sleep(TRADE_POLL_SEC)
+
+
+TRADING_READY = False
+
+def ensure_trader(state):
+    global _trader
+    if TRADING_READY and (_trader is None or not _trader.is_alive()):
+        _trader = threading.Thread(target=trader_loop, args=(state,), daemon=True, name='trader')
+        _trader.start(); log('Real-trading manager running')
+
+
 # ---------------- Main (self-healing) ----------------
 _monitor = None
 def ensure_monitor(state):
@@ -1297,7 +1670,7 @@ def ensure_monitor(state):
         log('APEX monitor running')
 
 def run_bot(first=True):
-    global SITE_OK
+    global SITE_OK, TRADING_READY
     for tf in TIMEFRAMES:
         if tf not in TF_MS: raise ValueError(f'Unsupported timeframe {tf}')
     log(f'Data folder: {setup_paths()}')
@@ -1316,6 +1689,8 @@ def run_bot(first=True):
                      f'الفلاتر: القوة {MIN_STRENGTH}+ | الستوب {MIN_STOP_LOSS:g}%–{MAX_STOP_LOSS:g}% | RRR {MINIMUM_RRR}',
                      [[{'text': '🌐 الموقع', 'url': SITE_URL, 'style': 'primary'}]] if SITE_OK else None, silent=True)
         if not ok: raise RuntimeError('Could not post to the channel: make sure the bot is an ADMIN of the channel and CHAT_ID is right.')
+    TRADING_READY = trading_startup_check()
+    ensure_trader(state)
     ensure_monitor(state)
     log(f'Start-up scan: also sending still-valid signals from the last {CATCHUP_HOURS_ON_START} hours (missed while down)')
     run_cycle(TIMEFRAMES, ticks, state, catchup_hours=CATCHUP_HOURS_ON_START)
@@ -1325,7 +1700,7 @@ def run_bot(first=True):
         step = min(TF_MS[tf] for tf in TIMEFRAMES)
         wake = (now // step + 1) * step + 4000
         while time.time() * 1000 < wake:                       # sleep in short steps and keep the monitor alive
-            ensure_monitor(state)
+            ensure_monitor(state); ensure_trader(state)
             time.sleep(max(1, min(30, (wake - time.time() * 1000) / 1000)))
         now_ms = int(time.time() * 1000)
         due = [tf for tf in TIMEFRAMES if (now_ms - 4000) % TF_MS[tf] < 60_000]
