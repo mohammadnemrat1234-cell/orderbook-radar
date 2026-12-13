@@ -1,0 +1,1357 @@
+#!/usr/bin/env python3
+"""Suhaib Harmonic Strategy Indicator — Python V26, bullish and bearish, visual only. Native Python port of the user-confirmed V26 JavaScript, not an exchange execution bot. Python 3.10+; standard library for scanning; optional matplotlib for charts. Input: one chronological OHLCV CSV (timestamp,open,high,low,close,volume), all on one timeframe. By default all candles are closed. Use --last-open if last candle is still forming. Supply --tick-size to match the exchange tick. Examples: python Suhaib_Harmonic_Strategy_Indicator.py candles.csv --tick-size 0.0001 python Suhaib_Harmonic_Strategy_Indicator.py candles.csv --chart chart.png python Suhaib_Harmonic_Strategy_Indicator.py --self-test As a module: scan(candles, Settings(...)) returns active patterns and OBs. No alerts, orders, network access, multi-timeframe search, or ideal-bar filter. """
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+from dataclasses import dataclass, field, asdict
+from decimal import Decimal, ROUND_HALF_UP
+from pathlib import Path
+from typing import Optional
+
+NAMES = ('Gartley', 'Bat', 'Alt Bat', 'Butterfly', 'Shark', 'Crab', 'Deep Crab', 'Lightning Bolt')
+B_LO = (.588,.382,.352,.755,.382,.382,.886)
+B_HI = (.648,.55,.382,.816,.618,.618,.936)
+C_LO = (.382,.382,.382,.382,1.13,.382,.382)
+C_HI = (.999,.999,.999,.999,1.618,.999,.999)
+E1_R = (.786,.886,1.13,1.272,.886,1.618,1.618)
+E2_R = (1.,1.,1.272,1.414,1.,1.902,1.902)
+BOLT_FIB = (.382,.5,.618,.707,.786,.886,1.,1.13,1.272,1.414,1.618,2.,2.24,2.618,3.14,3.618)
+NORMAL_TP = (.236,.382,.5,.618,.786,1.,1.272)
+GARTLEY_TP = (.382,.5,.618,.786,1.,1.272,1.618)
+
+@dataclass(frozen=True)
+class Candle:
+    timestamp: str
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+    closed: bool = True
+    def __post_init__(self):
+        if not all(math.isfinite(x) for x in (self.open,self.high,self.low,self.close,self.volume)):
+            raise ValueError('Non-finite OHLCV value')
+        if not 0 < self.low <= min(self.open,self.close) <= max(self.open,self.close) <= self.high or self.volume < 0:
+            raise ValueError(f'Invalid OHLCV at {self.timestamp}')
+
+@dataclass
+class Settings:
+    calculated_bars: int = 800
+    lookback: int = 400
+    major: int = 8
+    minor: int = 2
+    max_a: int = 16
+    rsi_length: int = 14
+    macd_fast: int = 12
+    macd_slow: int = 26
+    macd_signal: int = 9
+    ob_length: int = 5
+    ob_keep: int = 25
+    mitigation: str = 'Wick'
+    max_active: int = 120
+    max_draw: int = 20
+    tick_size: Optional[float] = None
+    visible: tuple[str,...] = NAMES
+    overlap_mode: str = 'Show All Patterns'
+    lightning_bolt_prz: str = 'PRZ Only'
+    patterns_type: str = 'Bullish Patterns'
+    minimum_rrr: str = '1:1'
+    min_stop_loss: float = 1.
+    max_stop_loss: float = 4.
+    stop_loss: str = 'Show'
+    pattern_label: str = 'Show'
+    min_strength: int = 1
+    prospective_threshold: float = 1.
+    statuses: tuple[str,...] = ("Prospective","Active (Entry Valid)")
+    show_ratios: bool = True
+    show_ob: bool = True
+    show_other_ob: bool = False
+    harmonic_color: str = '#2962FF'
+    bolt_color: str = '#00BFA5'
+    price_color: str = '#00BCD4'
+    sl_color: str = '#FF4545'
+    bull_color: str = '#169B75'
+    bear_color: str = '#EF4444'
+    text_color: str = '#FFFFFF'
+    pattern_opacity: float = 0.04
+    prz_opacity: float = 0.06
+    def __post_init__(self):
+        for name in ('calculated_bars','lookback','major','minor','max_a','rsi_length','macd_fast','macd_slow','macd_signal','ob_length','ob_keep','max_active','max_draw'):
+            if getattr(self,name) < 1: raise ValueError(f'{name} must be positive')
+        if not (0 <= self.pattern_opacity <= 1 and 0 <= self.prz_opacity <= 1): raise ValueError('Opacity must be in [0,1]')
+        if self.overlap_mode not in ('Show All Patterns',"Don't Repeat Same Pattern",'One Pattern Only','Two Patterns','Three Patterns','Four Patterns'): raise ValueError('Invalid overlap mode')
+        if self.patterns_type not in ('Bullish Patterns','Bearish Patterns','Both'): raise ValueError('Invalid direction')
+        if self.lightning_bolt_prz not in ('PRZ Only','PRZ 2 Only','Both'): raise ValueError('Invalid Bolt PRZ mode')
+        if self.minimum_rrr not in ('All Ratios','1:1','1.5:1','2:1'): raise ValueError('Invalid minimum RRR')
+        for name, default in (('min_stop_loss',1.),('max_stop_loss',4.)):
+            try: v=float(getattr(self,name))
+            except (ValueError,TypeError): v=default
+            setattr(self,name,max(0.,v) if math.isfinite(v) else default)
+        if self.min_stop_loss>self.max_stop_loss: self.min_stop_loss,self.max_stop_loss=self.max_stop_loss,self.min_stop_loss
+        if self.stop_loss not in ('Show','Hide') or self.pattern_label not in ('Show','Hide'): raise ValueError('Invalid drawing visibility')
+        if self.min_strength not in range(1,7): raise ValueError('min_strength must be 1..6')
+        if self.prospective_threshold not in (.382,.5,.618,.886,1.): raise ValueError('Invalid prospective threshold')
+        if not 1<=self.max_draw<=20: raise ValueError('max_draw must be 1..20')
+        if self.mitigation not in ('Wick','Close'): raise ValueError('Invalid mitigation')
+        if self.tick_size is not None and (not math.isfinite(self.tick_size) or self.tick_size <= 0): raise ValueError('Invalid tick size')
+        if any(name not in NAMES for name in self.visible): raise ValueError('Unknown pattern')
+        if any(s not in ('Prospective','Active (Entry Valid)','Active (Targets Hit)','Closed') for s in self.statuses): raise ValueError('Unknown status')
+    def price(self, p: float) -> float:
+        if self.tick_size is None: return p
+        tick=Decimal(str(self.tick_size))
+        return float((Decimal(str(p))/tick).quantize(Decimal('1'),rounding=ROUND_HALF_UP)*tick)
+
+@dataclass
+class Seed:
+    ai: int
+    a: float
+    bi: int
+    b: float
+    rb: Optional[float]
+    max_seen: float
+    before_b: float
+    ci: Optional[int] = None
+    c: Optional[float] = None
+    scanned_early: bool = False
+
+@dataclass(frozen=True)
+class Block:
+    i: int
+    top: float
+    bot: float
+    bull: bool
+    bearish: bool = False
+
+@dataclass
+class Pattern:
+    kind: int
+    xi: Optional[int]
+    ai: int
+    bi: int
+    ci: int
+    born: int
+    x: Optional[float]
+    a: float
+    b: float
+    c: float
+    rx: Optional[float]
+    rb: Optional[float]
+    ratio_b: Optional[float]
+    ratio_c: float
+    ratio_d: float
+    e1: float
+    e2: float
+    sl: float
+    gate: float
+    ready: bool
+    targets: tuple[float,...]
+    hit: bool = False
+    di: Optional[int] = None
+    dl: Optional[float] = None
+    xd: bool = False
+    bd: bool = False
+    mac: bool = False
+    xb: bool = False
+    fib_accurate: bool = False
+    trend: bool = False
+    best_tp: int = 0
+    support: Optional[Block] = None
+    primary1: Optional[float] = None
+    primary2: Optional[float] = None
+    early1: Optional[float] = None
+    early2: Optional[float] = None
+    early_sl: Optional[float] = None
+    fixed_d: Optional[int] = None
+    time_end: Optional[int] = None
+    chosen: int = 0
+    second: bool = False
+    recovery: bool = False
+    closed_bar: Optional[int] = None
+    final_status: str = ''
+    formed_bar: Optional[int] = None
+    bearish: bool = False
+    prz_freeze_bar: Optional[int] = None
+    @property
+    def name(self): return NAMES[self.kind]
+    @property
+    def score(self): return 1+int(self.support is not None)+int(self.xd or self.bd or self.xb)+int(self.mac)+int(self.fib_accurate)+int(self.trend)
+    @property
+    def closed(self): return self.closed_bar is not None
+    @property
+    def category(self): return 'Closed' if self.closed else ('Active (Targets Hit)' if self.best_tp or self.recovery else 'Active (Entry Valid)') if self.hit else 'Prospective'
+    def gain(self,price):
+        base=(self.e1+self.e2)/2 if self.second else self.e1
+        return (-1 if self.bearish else 1)*100*(price-base)/abs(base)
+    @property
+    def target_prefix(self): return "T" if self.bearish else "TP"
+    @property
+    def status(self):
+        if self.closed: return self.final_status
+        if not self.hit: return 'Prospective'
+        if self.best_tp: return f'{self.target_prefix} {self.best_tp} hit ({percent(self.gain(self.targets[self.best_tp-1]))})'
+        if self.recovery: return f'Entry 1 target hit ({percent(self.gain(self.e1))})'
+        return 'Reached (Entry 2)' if self.second else 'Reached (Entry 1)'
+    def trail(self):
+        if self.best_tp >= 3: return self.targets[self.best_tp-3]
+        if self.best_tp >= 1: return self.e1
+        return self.e2 if self.recovery else None
+    @property
+    def status_color(self):
+        return '#FFFF00' if self.status=='Closed after entry 1 target (0%)' else ('#22C55E' if self.bearish else '#FF4545') if self.status.startswith('SL hit') else ('#FF4545' if self.bearish else '#22C55E') if self.best_tp or self.recovery else '#4D9FFF' if self.hit else '#FFFFFF'
+    @property
+    def display_label(self):
+        return f"{self.name} ({self.score}) | {self.status}"
+    def finish(self,i,status):
+        self.closed_bar=i; self.final_status=status
+    def finish_tp(self,i):
+        self.finish(i,f'Closed after {self.target_prefix} {self.best_tp} ({percent(self.gain(self.targets[self.best_tp-1]))})')
+    def drawing_bounds(self,last):
+        now=self.closed_bar if self.closed else last
+        d=self.fixed_d if self.kind==7 else self.di if self.hit else now
+        left=self.ci if self.kind==7 and self.chosen==2 else d
+        right=(self.fixed_d if self.chosen==2 else self.time_end) if self.kind==7 else now+15
+        ts=self.di if self.hit else d if self.kind==7 else now+2
+        if self.kind==7 and self.hit: right=max(right,(self.prz_freeze_bar if self.prz_freeze_bar is not None else now)+5)
+        te=max(ts,now+5) if self.kind==7 and self.hit else ts+max(0,right-left)
+        return d,left,right,ts,te
+
+def percent(value):
+    return ('+' if value>0 else '')+f'{value:.2f}%' 
+
+@dataclass
+class Result:
+    candles: list[Candle]
+    active: list[Pattern]
+    blocks: list[Block]
+    settings: Settings
+    @property
+    def displayed(self):
+        cfg=self.settings
+        eligible=[(i,p,shape(p)) for i,p in enumerate(self.active) if p.ready and p.name in cfg.visible and status_visible(p,cfg) and any(display_zones(p,cfg)) and p.score>=cfg.min_strength]
+        mode=cfg.overlap_mode
+        keep=[]; groups={}
+        for item in eligible:
+            i,p,_=item
+            bolt=p.kind==7
+            if not bolt and p.xi is None: keep.append(item); continue
+            key=(p.bearish,'A',p.ai,p.a,p.fixed_d) if bolt else (p.bearish,'X',p.xi,p.x)
+            group=groups.setdefault(key,[])
+            d=p.primary1 if bolt else p.e1
+            j=next((j for j,o in enumerate(group) if same_d(o[1].primary1 if bolt else o[1].e1,d)),None)
+            if j is None: group.append(item)
+            elif fib_better(item,group[j]): group[j]=item
+        for group in groups.values(): keep.extend(group)
+        eligible=sorted(keep,key=lambda o:o[0],reverse=True)
+        if mode=='Show All Patterns': return [p for _,p,_ in eligible[:cfg.max_draw]]
+        if mode=="Don't Repeat Same Pattern":
+            keep=[]
+            for item in sorted(eligible,key=strength_rank,reverse=True):
+                if not overlap_limit(item[2],[o for o in keep if o[1].kind==item[1].kind],1): keep.append(item)
+                if len(keep)>=cfg.max_draw: break
+            return [p for _,p,_ in sorted(keep,key=lambda o:o[0],reverse=True)]
+        limit={'One Pattern Only':1,'Two Patterns':2,'Three Patterns':3,'Four Patterns':4}[mode]
+        keep=[]
+        for item in sorted(eligible,key=strength_rank,reverse=True):
+            if not overlap_limit(item[2],keep,limit): keep.append(item)
+            if len(keep)>=cfg.max_draw: break
+        return [p for _,p,_ in sorted(keep,key=lambda o:o[0],reverse=True)]
+    def records(self):
+        records=[]
+        for original in self.displayed:
+            p=display_pattern(original,self.settings)
+            r=asdict(p)
+            r["preview_only"]=p is not original
+            if p.bearish:
+                for k in ('x','a','b','c','e1','e2','sl','gate','primary1','primary2','early1','early2','early_sl','dl'):
+                    if r[k] is not None: r[k]=-r[k]
+                r['targets']=[-v for v in p.targets]
+                if p.support: r['support'].update(top=-p.support.bot,bot=-p.support.top,bull=not p.support.bull)
+            r['direction']='Bearish' if p.bearish else 'Bullish' 
+            r.update(name=p.name,strength=p.score,status=p.status,display_label=p.display_label,status_color=p.status_color,category=p.category,trail_price=(-p.trail() if p.bearish and p.trail() is not None else p.trail()),drawing_bounds=display_bounds(original,self.settings,len(self.candles)-1),
+                     x_time=self.candles[p.xi].timestamp if p.xi is not None else None,
+                     a_time=self.candles[p.ai].timestamp,b_time=self.candles[p.bi].timestamp,
+                     c_time=self.candles[p.ci].timestamp,
+                     entry_time=self.candles[p.di].timestamp if p.di is not None else None,
+                     d_time=self.candles[p.fixed_d if p.kind==7 else p.di if p.hit else len(self.candles)-1].timestamp if 0 <= (p.fixed_d if p.kind==7 else p.di if p.hit else len(self.candles)-1) < len(self.candles) else None,
+                     discovered_time=self.candles[p.born].timestamp)
+            records.append(r)
+        return records
+
+
+# V26 display-only rules: price normalization mirrors the exact JS engine.
+FIT_REFS=(
+ ((.618,),(1.272,1.618),(1,),None,1),
+ ((.5,),(1.618,2),(1.272,),None,1),
+ ((.382,),(2,2.24,2.618,3.14,3.618),(1.618,),None,1),
+ ((.786,),(1.618,),(1,1.272),None,1),
+ ((.382,.5,.618),(1.618,2,2.24),None,(1.13,1.272,1.414,1.618),1),
+ ((.382,.5,.618),(2.618,3.14,3.618),(1.272,1.618),None,.5),
+ ((.886,),(2.24,2.618,3.14,3.618),(1,1.272),None,1),
+)
+def zone_eligible(e1,e2,sl,tp1,cfg):
+    # Prices are in bullish coordinates, mirrored for bearish. Planned equal quantities.
+    if not all(v is not None and math.isfinite(v) for v in (e1,e2,sl,tp1)): return False
+    avg=(e1+e2)/2; base=abs(avg); risk=avg-sl; reward=tp1-avg
+    if not (base>0 and e1>e2 and sl<e2 and tp1>e1 and risk>0 and reward>0): return False
+    pct=100*risk/base
+    tol=math.ulp(1.)*32*max(map(abs,(e1,e2,sl,tp1)))
+    pct_tol=100*tol/base
+    if pct<cfg.min_stop_loss-pct_tol or pct>cfg.max_stop_loss+pct_tol: return False
+    r=0 if cfg.minimum_rrr=='All Ratios' else float(cfg.minimum_rrr.split(':')[0])
+    return r==0 or reward+tol*max(1,r)>=r*risk
+def display_zones(p,cfg):
+    main=zone_eligible(p.e1,p.e2,p.sl,p.targets[0] if p.targets else None,cfg)
+    if p.kind!=7: return main,False
+    primary=cfg.lightning_bolt_prz!='PRZ 2 Only'; early=cfg.lightning_bolt_prz!='PRZ Only'
+    if p.chosen: return main and (early if p.chosen==2 else primary),False
+    return main and primary, early and zone_eligible(p.early1,p.early2,p.early_sl,p.primary1,cfg)
+def display_pattern(p,cfg):
+    from dataclasses import replace
+    main,alt=display_zones(p,cfg)
+    if p.kind==7 and p.chosen==0 and not main and alt:
+        return replace(p,chosen=2,e1=p.early1,e2=p.early2,sl=p.early_sl,targets=(p.primary1,)+p.targets[:6])
+    return p
+def display_bounds(p,cfg,last):
+    d=display_pattern(p,cfg)
+    a,l,r,ts,te=d.drawing_bounds(last)
+    if d is not p: ts,te=last,last+max(0,r-l)
+    return a,l,r,ts,te
+def status_visible(p,cfg):
+    return p.category in cfg.statuses and (p.hit or p.closed or 'Active (Entry Valid)' in cfg.statuses)
+def same_d(a,b): return abs(a-b)<=math.ulp(1.)*16*max(abs(a),abs(b))
+def shape(p):
+    v=[p.a,p.b,p.c]+([p.x] if p.xi is not None else [])
+    if p.bearish: v=[-x for x in v]
+    return p.ai if p.xi is None else p.xi,p.born,min(v),max(v)
+def strength_rank(item):
+    i,p,(_,_,lo,hi)=item
+    return p.score,hi-lo,p.formed_bar if p.formed_bar is not None else p.born,p.born,i
+def fib_error(p):
+    if p.kind==7:
+        ab,cd=p.a-p.b,p.c-p.primary1
+        return abs(math.log(cd/ab)) if min(ab,cd)>0 else math.inf
+    if p.xi is None: return math.inf
+    xa,ab,bc,cd=p.a-p.x,p.a-p.b,p.c-p.b,p.c-p.e1
+    if min(xa,ab,bc,cd)<=0: return math.inf
+    br,cr,ar,ir,w=FIT_REFS[p.kind]
+    def err(v,refs): return min(abs(math.log(v/r)) for r in refs)
+    main=2*err(ab/xa,br)+2*err(cd/bc,cr)
+    return (main+err(bc/ab,ir))/5 if ir else (main+w*err(cd/ab,ar))/(4+w)
+def fib_better(a,b):
+    ea,eb=fib_error(a[1]),fib_error(b[1])
+    return ea<eb if ea!=eb and (not math.isfinite(ea) or not math.isfinite(eb) or abs(ea-eb)>1e-12) else strength_rank(a)>strength_rank(b)
+def overlap_limit(s,keep,limit):
+    a,b,lo,hi=s; clips=[]
+    for _,_,(c,d,l,h) in keep:
+        r=max(a,c),min(b,d),max(lo,l),min(hi,h)
+        if r[0]<r[1] and r[2]<r[3]: clips.append(r)
+    if len(clips)<limit: return False
+    if limit==1: return True
+    edges=sorted({v for r in clips for v in r[:2]})
+    for x,y in zip(edges,edges[1:]):
+        events=sorted((v,delta) for c,d,l,h in clips if c<y and d>x for v,delta in ((l,1),(h,-1)))
+        n=0
+        for _,delta in events:
+            n+=delta
+            if n>=limit: return True
+    return False
+
+
+def divergence(p,r,d,dr):
+    return p is not None and r is not None and dr is not None and ((d<p and dr>r) or (d>p and dr<r))
+
+
+def stop_price(e1,e2,support_low=None,settings=None):
+    cfg=settings or Settings()
+    w=e1-e2
+    pct=round(100*w/abs(e2),10)
+    factor=.5 if pct<4 else .4 if pct<=5 else 1/3
+    dist=w*factor if support_low is None else max(w/3,min(w/2,e2-support_low))
+    return cfg.price(e2-dist)
+
+
+def targets(kind,r1,c,e1,cfg):
+    ratios=GARTLEY_TP if (kind==0 and r1==.786) else NORMAL_TP
+    return tuple(cfg.price(e1+(c-e1)*r) for r in ratios)
+
+
+def bolt_entries(ab,bc):
+    j=min(range(len(BOLT_FIB)),key=lambda k:abs(ab/bc-BOLT_FIB[k]))
+    return (BOLT_FIB[j],BOLT_FIB[j+2]) if j+2<len(BOLT_FIB) else None
+
+
+def _ema(values,length):
+    a=2/(length+1); out=[]; prev=None
+    for v in values:
+        prev=v if prev is None else a*v+(1-a)*prev
+        out.append(prev)
+    return out
+
+
+def _rsi(values,length):
+    out=[None]*len(values); gain=loss=0.
+    for i in range(1,len(values)):
+        delta=values[i]-values[i-1]; g=max(delta,0); l=max(-delta,0)
+        if i<=length:
+            gain+=g/length; loss+=l/length
+        else:
+            gain=(gain*(length-1)+g)/length; loss=(loss*(length-1)+l)/length
+        if i>=length:
+            out[i]=100. if loss==0 else 0. if gain==0 else 100-100/(1+gain/loss)
+    return out
+
+
+def _pivot(values,j,left,right,high=True):
+    # Most recent of equal extrema, matching common Pine pivot semantics.
+    if j-left<0 or j+right>=len(values): return False
+    v=values[j]; a=values[j-left:j]; b=values[j+1:j+right+1]
+    return (all(v>=x for x in a) and all(v>x for x in b)) if high else (all(v<=x for x in a) and all(v<x for x in b))
+
+
+class Engine:
+    def __init__(self,candles,cfg,bearish=False,extended_bolt=False):
+        from types import SimpleNamespace
+        self.bearish=bearish; self.cfg=cfg
+        self.original=list(candles)[-cfg.calculated_bars:]
+        self.candles=[SimpleNamespace(timestamp=c.timestamp,open=-c.open,high=-c.low,low=-c.high,close=-c.close,volume=c.volume,closed=c.closed) for c in self.original] if bearish else self.original
+        self.h=[c.high for c in self.candles]; self.l=[c.low for c in self.candles]
+        self.v=[c.volume for c in self.candles]; cl=[c.close for c in self.candles]
+        self.rsi=_rsi(cl,cfg.rsi_length)
+        m=[a-b for a,b in zip(_ema(cl,cfg.macd_fast),_ema(cl,cfg.macd_slow))]; sig=_ema(m,cfg.macd_signal)
+        self.mac=[False]+[m[i]>sig[i] and m[i-1]<=sig[i-1] for i in range(1,len(m))] if m else []
+        self.seeds=[]; self.blocks=[]; self.active=[]; self.direction=0
+        self.major_lows=set(); self.major_highs=set(); self.extended_bolt=extended_bolt
+
+    def positive(self,p): return p<0 if self.bearish else p>0
+
+    def support(self,e1,e2):
+        center=e2-(e1-e2)*5/12
+        eligible=[o for o in self.blocks if o.bull and o.top>=e2 and o.bot<=e1]
+        return min(eligible,key=lambda o:abs(o.bot-center),default=None)
+
+    def trend_between(self,p,anchor):
+        n=max(1,self.cfg.minor); start=max(0,anchor-self.cfg.lookback)
+        pivots=[(j,self.l[j]) for j in range(start+n,anchor-n+1) if _pivot(self.l,j,n,n,False)]
+        for a in range(len(pivots)-2,-1,-1):
+            i1,v1=pivots[a]
+            for b in range(len(pivots)-1,a,-1):
+                i2,v2=pivots[b]
+                if v2<=v1: continue
+                line=v2+(v2-v1)/(i2-i1)*(anchor-i2)
+                tol=math.ulp(1.)*32*max(abs(line),abs(p.e1),abs(p.sl))
+                if p.sl-tol<=line<=p.e1+tol: return True
+        return False
+
+    def update_blocks(self,i):
+        n=self.cfg.ob_length; j=i-n; c=self.candles[i]
+        if j>=0:
+            after_h=max(self.h[j+1:i+1]); after_l=min(self.l[j+1:i+1])
+            if self.h[j]>after_h: self.direction=0
+            elif self.l[j]<after_l: self.direction=1
+            if _pivot(self.v,j,n,n) and self.v[j]>0:
+                mid=(self.h[j]+self.l[j])/2
+                if self.direction==1 and after_l>=self.l[j]: self.blocks.append(Block(j,mid,self.l[j],True,self.bearish))
+                elif self.direction==0 and after_h<=self.h[j]: self.blocks.append(Block(j,self.h[j],mid,False,self.bearish))
+        kept=[]; counts={True:0,False:0}
+        for o in reversed(self.blocks):
+            invalid=(c.low<o.bot if o.bull else c.high>o.top) if self.cfg.mitigation=='Wick' else c.closed and (c.close<o.bot if o.bull else c.close>o.top)
+            if not invalid and counts[o.bull]<self.cfg.ob_keep:
+                kept.append(o); counts[o.bull]+=1
+        self.blocks=list(reversed(kept))
+
+    def update(self,p,i):
+        if p.closed: return True
+        c=self.candles[i]
+        if p.kind==7 and not p.hit and i>=p.fixed_d: p.early1=p.early2=p.early_sl=None
+        if not p.hit and (c.high>=p.c or (p.kind==7 and i>p.time_end)): return False
+        newly_ready=not p.ready
+        if newly_ready:
+            if c.low>p.gate+math.ulp(1.0)*8*max(abs(c.low),abs(p.gate)): return True
+            p.ready=True; p.formed_bar=i
+        if p.kind in (5,6) and not p.hit and (c.close if newly_ready else c.high)>=p.b: return False
+        was_hit=p.hit
+        if not p.trend: p.trend=self.trend_between(p,p.di if p.hit else i)
+        if not p.mac and p.ready and p.best_tp==0 and self.mac[i]: p.mac=True
+        if not p.hit:
+            enter=p.kind!=7 and c.low<=p.e1
+            if p.kind==7:
+                if p.ci<=i<p.fixed_d and p.early1 is not None and c.low<=p.early1 and c.high>=p.early2:
+                    p.chosen=2; p.e1,p.e2,p.sl=p.early1,p.early2,p.early_sl
+                    p.targets=(p.primary1,)+p.targets[:-1]
+                    enter=True
+                elif p.fixed_d<=i<=p.time_end and c.low<=p.primary1 and c.high>=p.primary2:
+                    p.chosen=1; enter=True
+            if enter: p.hit=True; p.di=i
+        p.support=self.support(p.e1,p.e2)
+        if p.hit:
+            later=was_hit and i>p.di; prev=p.best_tp
+            prior_recovery=p.recovery; prior_second=p.second
+            trail=p.trail() if prev else None
+            if c.closed and c.close<p.sl:
+                p.second=True
+                p.finish(i,f'SL hit ({percent(p.gain(c.close))})')
+            elif later and trail is not None and c.low<=trail:
+                p.finish_tp(i)
+            elif later and prior_recovery and prev==0 and c.low<=p.e2:
+                p.finish(i,'Closed after entry 1 target (0%)')
+            else:
+                if c.low<=p.e2: p.second=True
+                if p.e2<=c.low<=p.e1 and (p.dl is None or c.low<=p.dl):
+                    p.dl=c.low
+                    p.xd=p.kind!=7 and divergence(p.x,p.rx,c.low,self.rsi[i])
+                    p.bd=divergence(p.b,p.rb,c.low,self.rsi[i])
+                progress=c.high if later and (prior_second or not p.second) else c.close
+                if p.second and progress>=p.e1: p.recovery=True
+                for k in range(7,0,-1):
+                    if progress>=p.targets[k-1]:
+                        p.best_tp=max(p.best_tp,k); break
+                if p.best_tp==7: p.finish_tp(i)
+                elif later and p.best_tp>prev and p.best_tp>=1:
+                    if c.close<=p.trail(): p.finish_tp(i)
+                elif later and not prior_recovery and p.recovery and p.best_tp==0 and c.close<=p.e2:
+                    p.finish(i,'Closed after entry 1 target (0%)')
+        if p.kind==7 and p.hit and p.prz_freeze_bar is None and (p.best_tp>=1 or p.closed): p.prz_freeze_bar=i
+        return True
+
+    def register(self,s,i,kind,xi,x,rx,r_b,r_c,r1,r2):
+        span=s.c-s.b if kind==7 else s.a-x
+        origin=s.c if kind==7 else s.a
+        e1=self.cfg.price(origin-r1*span); e2=self.cfg.price(origin-r2*span)
+        if not (e1>e2 and self.positive(e1) and self.positive(e2) and e1<s.b): return
+        ob=self.support(e1,e2); sl=stop_price(e1,e2,ob.bot if ob else None,self.cfg)
+        gate=s.a-1.272*(s.a-x) if kind in (5,6) else s.c-self.cfg.prospective_threshold*(s.c-s.b)
+        if kind in (5,6): sl=self.cfg.price(s.a-2*span)
+        if not (self.positive(sl) and sl<e2): return
+        # One valid candidate per type/B/C swing, highest A wins; ties use
+        # earliest X then earliest A. Do not replace previously tracked trades.
+        duplicate=next((p for p in self.active if (p.kind,p.bi,p.ci)==(kind,s.bi,s.ci)),None)
+        if duplicate is not None:
+            rank=(s.a,-(s.ai if xi is None else xi),-s.ai)
+            old_rank=(duplicate.a,-(duplicate.ai if duplicate.xi is None else duplicate.xi),-duplicate.ai)
+            if duplicate.born!=i or rank<=old_rank: return
+        p=Pattern(kind,xi,s.ai,s.bi,s.ci,i,x,s.a,s.b,s.c,rx,s.rb,r_b,r_c,r1,e1,e2,sl,gate,kind not in (5,6),targets(kind,r1,s.c,e1,self.cfg),support=ob,formed_bar=None if kind in (5,6) else i,bearish=self.bearish)
+        p.primary1,p.primary2=e1,e2
+        p.xb=kind!=7 and xi is not None and divergence(x,rx,s.b,s.rb)
+        p.fib_accurate=fib_error(p)<=math.log(1.05)+1e-12
+        p.trend=self.trend_between(p,i)
+        if kind==7:
+            span_t=s.ci-s.ai
+            p.fixed_d=s.bi+span_t; p.time_end=s.bi+math.floor(1.618*span_t+.5)
+            alt1=self.cfg.price(s.c-1.272*(s.a-s.b)); alt2=self.cfg.price(s.c-1.618*(s.a-s.b))
+            if alt1>alt2 and self.positive(alt1) and self.positive(alt2) and alt1<e1:
+                ob2=self.support(alt1,alt2)
+                sl2=stop_price(alt1,alt2,ob2.bot if ob2 else None,self.cfg)
+                if self.positive(sl2) and sl2<alt2: p.early1,p.early2,p.early_sl=alt1,alt2,sl2
+        if self.h[i]<p.c and self.update(p,i):
+            if duplicate is not None: self.active.remove(duplicate)
+            self.active.append(p)
+
+    def scan_seed(self,s,i,early=True,crabs=True):
+        ab=s.a-s.b; bc=s.c-s.b
+        if not ab>0 or not bc>0 or s.ci<=s.bi: return
+        rc=bc/ab; ordinary=max(s.before_b,s.c)<=s.a
+        floor=max(0,i-self.cfg.lookback)
+        # Canonical Bolt A: search back to prior B-level low or major trough.
+        if early and floor<=s.ai<s.bi<s.ci<i:
+            start=s.ai
+            for j in range(s.ai-1,floor-1,-1):
+                if self.l[j]<=s.b or j in self.major_lows: break
+                start=j
+            ai=max(range(start,s.bi),key=lambda j:self.h[j])
+            a=self.h[ai]
+            if a>s.b and s.c<=a and min(self.l[ai:s.ci+1])>=s.b and max(self.h[s.bi:i+1])<=s.c and self.h[i]<s.c:
+                bolt_rc=bc/(a-s.b)
+                if .382<=bolt_rc<=.886:
+                    rr=bolt_entries(a-s.b,bc)
+                    if rr:
+                        from dataclasses import replace
+                        self.register(replace(s,ai=ai,a=a),i,7,None,None,None,None,bolt_rc,*rr)
+        if self.extended_bolt: return
+        if s.before_b>s.a or self.l[s.ai]<s.b or self.h[s.bi]>s.c: return
+        if s.ai<=floor: return
+        # Canonical X before Fibonacci tests; no fallback to a smaller trough.
+        start=floor
+        for j in range(s.ai-1,floor-1,-1):
+            if self.h[j]>=s.a: start=j+1; break
+        if start>=s.ai: return
+        xi=min(range(start,s.ai),key=lambda j:self.l[j]); x=self.l[xi]
+        if not x<s.b or not x<s.a or max(self.h[xi:s.bi+1])>s.a: return
+        rb=ab/(s.a-x)
+        for k in range(7):
+            if not (crabs if k in (5,6) else early): continue
+            if not (B_LO[k]<=rb<=B_HI[k] and C_LO[k]<=rc<=C_HI[k] and (k==4 or ordinary)): continue
+            r1,r2=E1_R[k],E2_R[k]
+            if (k==4 and s.c-1.618*bc<x) or (k==0 and s.c-ab<x): r1,r2=1.13,1.272
+            self.register(s,i,k,xi,x,self.rsi[xi],rb,rc,r1,r2)
+
+    def run(self):
+        for i,c in enumerate(self.candles):
+            j=i-self.cfg.major
+            if _pivot(self.l,j,self.cfg.major,self.cfg.major,False): self.major_lows.add(j)
+            if self.extended_bolt and _pivot(self.h,j,self.cfg.major,self.cfg.major,True): self.major_highs.add(j)
+            self.update_blocks(i)
+            self.active=[p for p in self.active if self.update(p,i)]
+            for s in reversed(self.seeds):
+                if i-s.ai>self.cfg.lookback: continue
+                breaks=c.low<s.b
+                if s.ci is not None and s.ci>s.bi and c.high<s.c:
+                    gate=s.c-self.cfg.prospective_threshold*(s.c-s.b)
+                    early=not s.scanned_early and c.low<=gate+math.ulp(1.)*8*max(abs(c.low),abs(gate))
+                    if early or breaks: self.scan_seed(s,i,early,breaks)
+                    if early: s.scanned_early=True
+                if breaks:
+                    s.bi=i; s.b=c.low; s.rb=self.rsi[i]; s.before_b=max(s.max_seen,c.high); s.ci=None; s.c=None; s.scanned_early=False
+                elif i>s.bi and (s.c is None or c.high>s.c): s.ci=i; s.c=c.high; s.scanned_early=False
+                s.max_seen=max(s.max_seen,c.high)
+            self.seeds=[s for s in self.seeds if i-s.ai<=self.cfg.lookback]
+            if _pivot(self.h,i-1,self.cfg.minor,1) and c.low<self.h[i-1]:
+                self.seeds.append(Seed(i-1,self.h[i-1],i,c.low,self.rsi[i],c.high,c.high))
+            if len(self.seeds)>self.cfg.max_a:
+                if not self.extended_bolt: self.seeds=self.seeds[-self.cfg.max_a:]
+                else:
+                    recent=len(self.seeds)-self.cfg.max_a
+                    self.seeds=[seed for k,seed in enumerate(self.seeds) if k>=recent or seed.ai in self.major_highs or i-seed.ai<self.cfg.major]
+            live=0; keep=[]
+            for p in reversed(self.active):
+                if not p.closed: live+=1
+                if p.closed or live<=self.cfg.max_active: keep.append(p)
+            self.active=list(reversed(keep))
+        return Result(self.original,self.active,self.blocks,self.cfg)
+
+
+def scan(candles, settings=None):
+    cfg=settings or Settings(); candles=list(candles)
+    results=[]
+    for bearish in (False,True):
+        if cfg.patterns_type==('Bullish Patterns' if bearish else 'Bearish Patterns'): continue
+        original=Engine(candles,cfg,bearish).run()
+        extra=Engine(candles,cfg,bearish,extended_bolt=True).run()
+        seen={(p.bi,p.ci) for p in original.active if p.kind==7}
+        for p in extra.active:
+            key=(p.bi,p.ci)
+            if p.kind==7 and key not in seen:
+                original.active.append(p); seen.add(key)
+        results.append(original)
+    return Result(results[0].candles,sorted([p for r in results for p in r.active],key=lambda p:p.born),[o for r in results for o in r.blocks],cfg)
+
+
+def read_csv(path,last_open=False):
+    with open(path,newline='',encoding='utf-8-sig') as f:
+        reader=csv.DictReader(f)
+        if not reader.fieldnames: raise ValueError('CSV header required')
+        keys={k.strip().lower():k for k in reader.fieldnames}
+        stamp=next((keys[k] for k in ('timestamp','time','date','datetime','open_time') if k in keys),None)
+        if stamp is None or any(k not in keys for k in ('open','high','low','close','volume')): raise ValueError('CSV requires timestamp,open,high,low,close,volume')
+        candles=[Candle(row[stamp],*(float(row[keys[k]]) for k in ('open','high','low','close','volume'))) for row in reader]
+    if last_open and candles:
+        from dataclasses import replace
+        candles[-1]=replace(candles[-1],closed=False)
+    return candles
+
+
+def render_chart(result,path,bars=180):
+    """Optional static snapshot using matplotlib; no GUI or broker required."""
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Rectangle, Polygon
+    cfg=result.settings; candles=result.candles; last=len(candles)-1
+    if last<0: raise ValueError('No candles to plot')
+    shown=result.displayed
+    start=max(0,min([last-bars+1]+[p.xi if p.xi is not None else p.ai for p in shown]))
+    bg='#101B30'; fig,ax=plt.subplots(figsize=(15,8),facecolor=bg); ax.set_facecolor(bg)
+    for i in range(start,last+1):
+        c=candles[i]; col='#20B69A' if c.close>=c.open else '#F05252'
+        ax.vlines(i,c.low,c.high,color=col,lw=.85,zorder=3)
+        height=max(abs(c.close-c.open),c.high*1e-6)
+        ax.add_patch(Rectangle((i-.32,min(c.open,c.close)),.64,height,facecolor=col,edgecolor=col,zorder=3))
+    def block(o):
+        col=cfg.bull_color if o.bull!=o.bearish else cfg.bear_color
+        bottom=-o.top if o.bearish else o.bot
+        ax.add_patch(Rectangle((max(start,o.i),bottom),last+15-max(start,o.i),o.top-o.bot,facecolor=col,edgecolor=col,alpha=.17,zorder=1))
+    if cfg.show_other_ob:
+        for bull in (True,False):
+            for o in [o for o in result.blocks if o.bull==bull][-20:]: block(o)
+    elif cfg.show_ob:
+        for o in {p.support for p in shown if p.support is not None}: block(o)
+    bearish=False
+    def real(p): return -p if bearish else p
+    def text(x,y,s,col,**kw):
+        if bearish and kw.get("va") in ("top","bottom"): kw["va"]="bottom" if kw["va"]=="top" else "top"
+        ax.text(x,real(y),s,color=col,fontsize=8,zorder=7,**kw)
+    def line(x1,y1,x2,y2,col,style='-',lw=1.15):
+        ax.plot([x1,x2],[real(y1),real(y2)],color=col,ls=style,lw=lw,zorder=4)
+    def ratio(x1,y1,x2,y2,r):
+        if cfg.show_ratios: text((x1+x2)/2,(y1+y2)/2,f'{r:.3f}',cfg.text_color,ha='center',va='center')
+    def fmt(p):
+        p=real(p)
+        if cfg.tick_size is not None:
+            decimals=max(0,-Decimal(str(cfg.tick_size)).normalize().as_tuple().exponent)
+            return f'{p:.{decimals}f}'
+        return f'{p:.8g}'
+    for original in reversed(shown):
+        p=display_pattern(original,cfg)
+        bearish=p.bearish
+        pc=cfg.sl_color if bearish else cfg.price_color; sc=cfg.price_color if bearish else cfg.sl_color
+        main,alt=display_zones(original,cfg)
+        if p is not original: main,alt=True,False
+        col=cfg.bolt_color if p.kind==7 else cfg.harmonic_color
+        d,left,right,ts,te=display_bounds(original,cfg,last)
+        early=p.kind==7 and p.chosen==2
+        dp=p.primary1 if p.kind==7 else p.e1
+        if p.xi is not None:
+            ax.add_patch(Polygon([(p.xi,real(p.x)),(p.ai,real(p.a)),(p.bi,real(p.b))],facecolor=col,edgecolor='none',alpha=cfg.pattern_opacity,zorder=2))
+            line(p.xi,p.x,p.ai,p.a,col); line(p.xi,p.x,p.bi,p.b,col,':'); line(p.xi,p.x,d,dp,col,':')
+            ratio(p.xi,p.x,p.bi,p.b,p.ratio_b); ratio(p.xi,p.x,d,dp,p.ratio_d)
+            text(p.xi,p.x,'(X)',cfg.text_color,ha='center',va='top')
+        if not early:
+            ax.add_patch(Polygon([(p.bi,real(p.b)),(p.ci,real(p.c)),(d,real(dp))],facecolor=col,edgecolor='none',alpha=cfg.pattern_opacity,zorder=2))
+            line(p.ci,p.c,d,dp,col,'-' if p.hit else '--')
+        else:
+            end=p.di if p.hit else last
+            line(p.ci,p.c,end,p.e1,col,'--'); ratio(p.ci,p.c,end,p.e1,1.272)
+        line(p.ai,p.a,p.bi,p.b,col); line(p.bi,p.b,p.ci,p.c,col); line(p.ai,p.a,p.ci,p.c,col,':')
+        ratio(p.ai,p.a,p.ci,p.c,p.ratio_c)
+        labels=[(p.ai,p.a,'(A)','bottom'),(p.bi,p.b,'(B)','top'),(p.ci,p.c,'(C)','bottom')]
+        if not early:
+            line(p.bi,p.b,d,dp,col,':'); ratio(p.bi,p.b,d,dp,(p.c-dp)/(p.c-p.b)); labels.append((d,dp,'(D)','bottom'))
+        for x,y,s,va in labels: text(x,y,s,cfg.text_color,ha='center',va=va)
+        def zone(l,r,e1,e2,sl,is_early):
+            ax.add_patch(Rectangle((l,min(real(e1),real(e2))),r-l,e1-e2,facecolor=pc,alpha=cfg.prz_opacity,zorder=2))
+            text((l+r)/2,(e1+e2)/2,'PRZ 2' if is_early else 'PRZ',pc,ha='center',va='center')
+            for price,s,color in ((e1,'E1',pc),(e2,'E2',pc),(sl,'SL',sc)):
+                if s=='SL' and cfg.stop_loss=='Hide': continue
+                left_labels=is_early and cfg.lightning_bolt_prz!='PRZ 2 Only'
+                line(l,price,r,price,color); text(l-.5 if left_labels else r+.5,price,f'{s} ({fmt(price)})',color,va='center',ha='right' if left_labels else 'left')
+        if main: zone(left,right,p.e1,p.e2,p.sl,early)
+        if alt: zone(p.ci,d,p.early1,p.early2,p.early_sl,True)
+        if main:
+            # Static matplotlib chart: estimate label width in candle units; no pixel-exact canvas parity.
+            extra=max(len('E1 ('+fmt(p.e1)+')'),len('E2 ('+fmt(p.e2)+')'))*(max(1,last-start)/160)
+            for k,tp in enumerate(p.targets,1):
+                line(ts,tp,te+extra,tp,pc)
+                text((ts+te+extra)/2,tp,f'{p.target_prefix} {k} ({fmt(tp)})',pc,ha='center',va='center',bbox=dict(facecolor=bg,edgecolor='none',pad=1.5))
+        label_y=min(p.sl,p.early_sl) if alt and main else p.early_sl if alt else p.sl
+        width=p.e1-p.e2 if main else p.early1-p.early2
+        if cfg.pattern_label=='Show': text(p.ci if early or not main else d,label_y-width*.25,original.display_label,original.status_color,ha='center',va='top')
+    ax.set_xlim(start-3,max([last+32]+[max(display_bounds(p,cfg,last)[2:])+8 for p in shown])); ax.autoscale(axis='y'); ax.grid(color='#8090A0',alpha=.15); ax.tick_params(colors='#C1CAD9'); ax.yaxis.tick_right()
+    ticks=list(range(start,last+1,max(1,(last-start)//7)))
+    ax.set_xticks(ticks, [candles[i].timestamp[:19] for i in ticks],rotation=20,ha='right')
+    for s in ax.spines.values(): s.set_color('#344057')
+    ax.set_title('Suhaib Harmonic Strategy Indicator',color='white',loc='left',fontsize=14)
+    fig.tight_layout(); fig.savefig(path,dpi=150,facecolor=bg); plt.close(fig)
+
+
+def self_test():
+    from dataclasses import replace
+    cfg=Settings()
+    assert cfg.max_draw==20 and cfg.min_stop_loss==1 and cfg.max_stop_loss==4 and cfg.minimum_rrr=='1:1' and cfg.prospective_threshold==1.
+    assert cfg.overlap_mode=='Show All Patterns' and 'Lightning Bolt' in cfg.visible and 'Closed' not in cfg.statuses
+    for pct,factor in [(3,.5),(4,.4),(4.5,.4),(5,.4),(6,1/3)]: assert math.isclose(stop_price(100+pct,100),100-pct*factor)
+    for a in (100.,-100.):
+        for pct in (1.,4.): assert zone_eligible(a+.4,a-.4,a-pct,a+pct,cfg)
+        for pct in (.99999,4.00001): assert not zone_eligible(a+.4,a-.4,a-pct,a+2*pct,cfg)
+        for rr in (1.,1.5,2.):
+            q=replace(cfg,minimum_rrr=f'{rr:g}:1')
+            assert zone_eligible(a+.4,a-.4,a-2,a+2*rr,q)
+            assert not zone_eligible(a+.4,a-.4,a-2,a+2*rr-.00001,q)
+        assert zone_eligible(a+.4,a-.4,a-2,a+1,replace(cfg,minimum_rrr='All Ratios'))
+    assert replace(cfg,min_stop_loss=5,max_stop_loss=2).min_stop_loss==2
+    seq=[105,103,100,104,110,120,116,112,114,118,122,119,115,111]
+    cs=[Candle(str(i),v,v,v,v,10) for i,v in enumerate(seq)]
+    out=scan(cs,Settings(major=2,minor=2,prospective_threshold=.5))
+    sharks=[p for p in out.active if p.kind==4]
+    assert sharks and math.isclose(sharks[0].ratio_b,.4) and sharks[0].ci==10
+    assert math.isclose(sharks[0].e1,102.28)
+    p=sharks[0]; p.finish(14,'SL hit (-1.00%)')
+    assert Engine(cs,cfg).update(p,1000)
+    assert not Result(cs,[p],[],cfg).displayed
+    assert Result(cs,[p],[],replace(cfg,statuses=('Closed',),min_stop_loss=0,max_stop_loss=100,minimum_rrr='All Ratios')).displayed
+    p=replace(p,closed_bar=None,final_status='',bearish=True,e1=-100,e2=-105,sl=-108,targets=(-96.,-94.,-90.,-88.,-86.,-84.,-82.),hit=True,best_tp=1)
+    assert p.status.startswith('T 1 hit (-4.00%)') and p.gain(-108)>0
+    assert GARTLEY_TP==(.382,.5,.618,.786,1.,1.272,1.618)
+    assert Settings(min_strength=6,stop_loss='Hide',pattern_label='Hide',overlap_mode="Don't Repeat Same Pattern").min_strength==6
+    print('V26 self-test passed: defaults, risk and RRR boundaries, stop buffers, Shark scan, retained closed records and bearish percentages.')
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('csv',nargs='?',help='Chronological OHLCV CSV for one timeframe')
+    parser.add_argument('--tick-size',type=float)
+    parser.add_argument('--history',type=int,default=800)
+    parser.add_argument('--lookback',type=int,default=400)
+    parser.add_argument('--last-open',action='store_true')
+    parser.add_argument('--show',nargs='+',choices=NAMES,default=list(Settings().visible),help='Visible patterns; scanning always checks all eight')
+    parser.add_argument('--overlap',choices=('Show All Patterns',"Don't Repeat Same Pattern",'One Pattern Only','Two Patterns','Three Patterns','Four Patterns'),default='Show All Patterns')
+    parser.add_argument('--status',nargs='+',choices=('Prospective','Active (Entry Valid)','Active (Targets Hit)','Closed'),default=['Prospective','Active (Entry Valid)'],help='Visible trade states only')
+    parser.add_argument('--direction',choices=('Bearish Patterns','Bullish Patterns','Both'),default='Bullish Patterns')
+    parser.add_argument('--lightning-bolt-prz',choices=('PRZ Only','PRZ 2 Only','Both'),default='PRZ Only')
+    parser.add_argument('--minimum-rrr',choices=('All Ratios','1:1','1.5:1','2:1'),default='1:1')
+    parser.add_argument('--min-stop-loss',type=float,default=1.,help='Minimum planned loss percentage from average entry')
+    parser.add_argument('--max-stop-loss',type=float,default=4.,help='Maximum planned loss percentage from average entry')
+    parser.add_argument('--stop-loss',choices=('Show','Hide'),default='Show',help='Chart visibility only')
+    parser.add_argument('--pattern-label',choices=('Show','Hide'),default='Show',help='Chart visibility only')
+    parser.add_argument('--min-strength',type=int,choices=range(1,7),default=1)
+    parser.add_argument('--prospective-threshold',type=float,choices=(.382,.5,.618,.886,1.),default=1.)
+    parser.add_argument('--max-draw',type=int,default=20)
+    parser.add_argument('--output',help='Optional JSON output path')
+    parser.add_argument('--chart',help='Optional PNG chart; requires matplotlib')
+    parser.add_argument('--self-test',action='store_true')
+    args=parser.parse_args()
+    if args.self_test: self_test(); return
+    if not args.csv: parser.error('CSV file required (or use --self-test)')
+    cfg=Settings(calculated_bars=args.history,lookback=args.lookback,tick_size=args.tick_size,visible=tuple(args.show),statuses=tuple(args.status),overlap_mode=args.overlap,patterns_type=args.direction,minimum_rrr=args.minimum_rrr,min_stop_loss=args.min_stop_loss,max_stop_loss=args.max_stop_loss,lightning_bolt_prz=args.lightning_bolt_prz,prospective_threshold=args.prospective_threshold,max_draw=args.max_draw,stop_loss=args.stop_loss,pattern_label=args.pattern_label,min_strength=args.min_strength)
+    candles=read_csv(args.csv,args.last_open)
+    if not candles: parser.error('CSV contains no candles')
+    result=scan(candles,cfg)
+    payload={'indicator':'Suhaib Harmonic Strategy Indicator','candles_processed':len(result.candles),'active_internal':len(result.active),'displayed_patterns':result.records()}
+    output=json.dumps(payload,ensure_ascii=False,indent=2,allow_nan=False)
+    if args.output: Path(args.output).write_text(output+'\n',encoding='utf-8')
+    else: print(output)
+    if args.chart: render_chart(result,args.chart)
+
+
+
+# =====================================================================
+#  Telegram notifier — Suhaib Harmonic Strategy Indicator V26
+#  (1) Prospective alert: pattern appears as "Prospective" (threshold 1)
+#      on a CLOSED candle and passes the display filters.
+#  (2) APEX alert (live price): first when price comes within +1% above
+#      ENTRY 1; re-sent (as a reply to the first APEX) every time price
+#      goes back up to T1 and then returns to +1% above ENTRY 1.
+#      Stops for good when price reaches ENTRY 1 (order filled) or T4.
+#  (3) Self-healing: any error is caught and the bot restarts itself; on every
+#      (re)start it also sends still-valid signals formed in the last few
+#      hours (marked as missed) so nothing is lost while it was down.
+#  The V26 engine above is unchanged (only the @property indentation fix).
+# =====================================================================
+import os, time, threading, traceback, urllib.request, urllib.parse, urllib.error
+from datetime import datetime, timezone, timedelta
+try:
+    from zoneinfo import ZoneInfo
+    TZ_JO, TZ_EG, TZ_IQ = ZoneInfo('Asia/Amman'), ZoneInfo('Africa/Cairo'), ZoneInfo('Asia/Baghdad')
+except Exception:                                     # fallback without tz database
+    TZ_JO, TZ_EG, TZ_IQ = timezone(timedelta(hours=3)), timezone(timedelta(hours=2)), timezone(timedelta(hours=3))
+
+# ---------------- Settings you may change ----------------
+BOT_TOKEN = os.environ.get('TG_TOKEN', '')
+CHAT_ID = os.environ.get('TG_CHAT') or '-1005889053996'
+CHANNEL_LINK = 'https://t.me/Suhaib_HSI_Signals_bot'
+SITE_URL = 'https://mohammadnemrat1234-cell.github.io/orderbook-radar/'   # signal page (GitHub Pages)
+FREECHART_LAYOUT = 'l_73991f5a-8616-4896-a6bf-72edab07eeeb'
+TIMEFRAMES = ['1h']                  # e.g. ['15m'] or ['1h','4h']
+DIRECTION = 'Bullish Patterns'       # APEX is sent for bullish (spot) patterns only
+PROSPECTIVE_THRESHOLD = 1.0
+MIN_STRENGTH = 4                     # only strength 4, 5, 6
+MIN_STOP_LOSS, MAX_STOP_LOSS = 1.0, 4.0   # % from average entry
+MINIMUM_RRR = '1.5:1'
+APEX_NEAR_PCT = 1.0                  # APEX when price <= ENTRY 1 * (1 + 1%)
+APEX_STOP_TARGET = 4                 # stop APEX after price reaches T4
+APEX_REARM_GAP = 0.3                 # re-arm target must sit at least 0.3% above the +1% zone (T1, else T2, ...)
+APEX_MIN_GAP_MIN = 15                # at least 15 minutes between two APEX messages of the same pattern
+POLL_SEC = 15                        # live price check interval
+MAX_TRACK_DAYS = 14
+SEND_TEST_MESSAGE_ON_START = True    # one silent "bot started" message (first start only, not on auto-restarts)
+CATCHUP_BARS = 1                     # normal hourly run: only patterns formed on the candle that just closed
+CATCHUP_HOURS_ON_START = 3           # on every (re)start: also send still-valid signals formed in the last 3 hours
+USE_GOOGLE_DRIVE = True              # Colab: keep candles + state in Google Drive so a Colab restart loses nothing
+REQUEST_PAUSE = 0.12
+
+# Permitted (halal) list dated 13/11/2026. Stablecoins are skipped (they are the quote asset).
+COINS = """0G 2Z A2Z ACH ACT ADA AEUR AGLD AIXBT AKT ALGO ALPINE ALT AMP ANKR APE API3 APT AR ARB ARDR ARK ARKM ARPA ASTR AT ATA ATOM AVA AVAX AWE AXL BANANA BAND BAT BCH BEAMX BICO BIO BMT BREV BSV BTC BTTC C CELO CELR CFX CGPT CHR CHZ CKB COOKIE COS CQT CTK CTSI CVC CYBER DASH DCR DENT DEXE DGB DIA DOGE DOT DUSK EDU EGLD EIGEN ENJ ENS ENSO EPIC ERA ESP ETC ETH EURI FDUSD FET FIDA FIL FIO FLUX FORT G GALA GAS GLM GLMR GMT GPS GRAM GRASS GRT GTC HBAR HIGH HIVE HNT HOLO HOOK HOT HYPER ICP ICX ID IMX INIT IO IOST IOTA IOTX IQ JASMY KAIA KAITO KAS KGST KITE KMD KSM LA LINEA LINK LOOM LPT LRC LSK LTC LUMIA LUNA MAGIC MANA MANTA MASK MDT ME MEGA METIS MINA MIRA MOB MOVE MOVR MTL NEAR NEWT NFP NIGHT NIL NKN OCEAN OMG ONE ONG OP OPEN ORDI OXT PARTI PHA PHB PIVX POL POLYX POND PORTAL POWR PROM PROVE PUNDIX PYTH QKC QNT QTUM RAD RARE RENDER REQ RLC RLUSD RONIN ROSE RSR RVN S SAGA SAHARA SAND SAPIEN SC SCR SCRT SEI SENT SFP SHELL SIGN SKL SLF SOL SOMI SOPH SSV STEEM STMX STORJ STRAX STX SUI SXP SXT SYS TAO TFUEL THETA TIA TNSR TON TOWNS TRB TRX TUSD TWT USDC USDP USDT UTK VANA VANRY VET VIRTUAL VTHO W WAL WAVES WAXP WCT WIN WLD WMTX XAI XCH XEC XLM XMR XNO XPL XRP XTZ XUSD XVG ZAMA ZEC ZEN ZENT ZIL ZK ZKC ZKP ZRO""".split()
+STABLES = {'USDT','USDC','FDUSD','TUSD','USDP','AEUR','EURI','RLUSD','XUSD'}
+
+DATA_DIR = CANDLE_DIR = STATE_FILE = LOG_FILE = None   # set by setup_paths() at start
+
+def setup_paths():
+    """Colab: Google Drive (survives Colab restarts) or /content; server: HSI_DATA_DIR or ./harmonic_bot."""
+    global DATA_DIR, CANDLE_DIR, STATE_FILE, LOG_FILE
+    d = os.environ.get('HSI_DATA_DIR')
+    if not d and os.path.isdir('/content'):
+        d = '/content/harmonic_bot'
+        if USE_GOOGLE_DRIVE:
+            try:
+                if not os.path.isdir('/content/drive/MyDrive'):
+                    from google.colab import drive
+                    drive.mount('/content/drive')
+                d = '/content/drive/MyDrive/harmonic_bot'
+            except Exception as e:
+                print('Google Drive not mounted, using /content (data is lost when Colab resets):', e)
+    d = d or os.path.abspath('harmonic_bot')
+    DATA_DIR = d; CANDLE_DIR = os.path.join(d, 'candles'); STATE_FILE = os.path.join(d, 'state.json'); LOG_FILE = os.path.join(d, 'alerts_log.csv')
+    os.makedirs(CANDLE_DIR, exist_ok=True)
+    return d
+BINANCE = ('https://data-api.binance.vision', 'https://api.binance.com')
+TF_MS = {'1m':60_000,'3m':180_000,'5m':300_000,'15m':900_000,'30m':1_800_000,'1h':3_600_000,'2h':7_200_000,
+         '4h':14_400_000,'6h':21_600_000,'8h':28_800_000,'12h':43_200_000,'1d':86_400_000}
+TV_INTERVAL = {'1m':'1','3m':'3','5m':'5','15m':'15','30m':'30','1h':'60','2h':'120','4h':'240','6h':'360',
+               '8h':'480','12h':'720','1d':'D'}
+AR_DIR = {'Bullish':'صاعد 🟢', 'Bearish':'هابط 🔴'}
+LOCK = threading.RLock()
+SITE_OK = False
+
+
+def log(msg):
+    print(datetime.now(TZ_JO).strftime('%Y-%m-%d %H:%M:%S'), msg, flush=True)
+
+
+def http_json(url, data=None, timeout=20, headers=None):
+    h = {'User-Agent': 'harmonic-bot'}; h.update(headers or {})
+    req = urllib.request.Request(url, data=data, headers=h)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode())
+
+
+def binance(path, params):
+    q = urllib.parse.urlencode(params)
+    last = None
+    for base in BINANCE:
+        for attempt in range(3):
+            try:
+                return http_json(f'{base}{path}?{q}')
+            except urllib.error.HTTPError as e:
+                last = e
+                if e.code in (418, 429):
+                    wait = int(e.headers.get('Retry-After', 60)); log(f'Binance rate limit, sleeping {wait}s'); time.sleep(wait)
+                elif e.code in (400, 451): break
+                else: time.sleep(2)
+            except Exception as e:
+                last = e; time.sleep(2)
+    raise RuntimeError(f'Binance request failed {path} {params}: {last}')
+
+
+# ---------------- Telegram ----------------
+def tg_send(text, buttons=None, reply_to=None, silent=False):
+    """Returns the message_id (int) or None."""
+    payload = {'chat_id': CHAT_ID, 'text': text, 'disable_web_page_preview': True}
+    if silent: payload['disable_notification'] = True
+    if buttons: payload['reply_markup'] = {'inline_keyboard': buttons}
+    if reply_to: payload['reply_parameters'] = {'message_id': int(reply_to), 'allow_sending_without_reply': True}
+    url = f'https://api.telegram.org/bot{BOT_TOKEN}/sendMessage'
+    for attempt in range(5):
+        try:
+            r = http_json(url, json.dumps(payload).encode(), headers={'Content-Type': 'application/json'})
+            if r.get('ok'): return r['result']['message_id']
+            log(f'Telegram error: {r}'); return None
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors='ignore')
+            if e.code == 429:
+                try: wait = json.loads(body)['parameters']['retry_after']
+                except Exception: wait = 5
+                time.sleep(wait + 1); continue
+            if e.code == 400 and 'style' in body and payload.get('reply_markup'):
+                for row in payload['reply_markup']['inline_keyboard']:   # API without button colours
+                    for b in row: b.pop('style', None)
+                continue
+            log(f'Telegram HTTP {e.code}: {body}'); return None
+        except Exception as e:
+            log(f'Telegram network error: {e}'); time.sleep(3)
+    return None
+
+
+# ---------------- Links & buttons ----------------
+def clean_price(v, tick):
+    """Tick-rounded price without trailing zeros (0.0980 -> 0.098), like the APEX example."""
+    if v is None: return '-'
+    if tick:
+        d = max(0, -Decimal(str(tick)).normalize().as_tuple().exponent)
+        s = f'{v:.{d}f}'
+    else:
+        s = f'{v:.8f}'
+    return s.rstrip('0').rstrip('.') if '.' in s else s
+
+def site_link(info, mode):
+    q = {'s': info['sym'], 'tf': info['tf'], 'n': info['name'], 'st': info['strength'], 'd': info['dir'][0],
+         'e1': clean_price(info['e1'], info['tick']), 'e2': clean_price(info['e2'], info['tick']),
+         'sl': clean_price(info['sl'], info['tick']), 't': ','.join(clean_price(t, info['tick']) for t in info['targets']),
+         'ts': int(info['formed_close_ms'] / 1000), 'm': mode}
+    for k in ('x', 'a', 'b', 'c'):                     # pattern points so the page can draw X-A-B-C-D at once
+        if info.get(k) is not None and info.get(k + '_time'):
+            q[k + 'p'] = clean_price(info[k], info['tick']); q[k + 't'] = info[k + '_time']
+    return SITE_URL + '?' + urllib.parse.urlencode(q)
+
+def tv_web(sym, tf): return f'https://www.tradingview.com/chart/?symbol=BINANCE:{sym}&interval={TV_INTERVAL.get(tf, "60")}'
+def binance_link(sym): return f'https://app.binance.com/en/trade/{sym[:-4]}_USDT?type=spot'
+def freechart_link(sym): return f'https://thefreechart.com/chart?symbol=BINANCE:{sym}&layout={FREECHART_LAYOUT}'
+
+def buttons_for(info, mode):
+    sym, tf = info['sym'], info['tf']
+    rows = []
+    if SITE_OK:
+        rows.append([{'text': '🌐 افتح صفحة الإشارة', 'url': site_link(info, mode), 'style': 'primary'}])
+        tv = SITE_URL + '?' + urllib.parse.urlencode({'go': 'tv', 's': sym, 'tf': tf})
+    else:
+        tv = tv_web(sym, tf)
+    rows.append([{'text': '📊 TradingView', 'url': tv}, {'text': '🟡 Binance', 'url': binance_link(sym)}])
+    rows.append([{'text': '📈 The Free Chart', 'url': freechart_link(sym)}])
+    share_to = site_link(info, mode) if SITE_OK else binance_link(sym)
+    rows.append([{'text': '📤 مشاركة الإشارة', 'url': 'https://t.me/share/url?' + urllib.parse.urlencode(
+        {'url': share_to, 'text': f'{sym[:-4]}/USDT — {info["name"]} | Suhaib Harmonic Strategy'})}])
+    return rows
+
+
+# ---------------- Market data (cached to disk) ----------------
+def symbols_and_ticks():
+    info = binance('/api/v3/exchangeInfo', {'permissions': 'SPOT'})
+    wanted = {c + 'USDT' for c in COINS if c not in STABLES}
+    out = {}
+    for s in info['symbols']:
+        if s['symbol'] in wanted and s['status'] == 'TRADING' and s['quoteAsset'] == 'USDT':
+            tick = next((float(f['tickSize']) for f in s['filters'] if f['filterType'] == 'PRICE_FILTER'), None)
+            out[s['symbol']] = tick
+    missing = sorted(wanted - set(out))
+    if missing: log(f'Not trading on Binance spot vs USDT (skipped): {" ".join(missing)}')
+    return out
+
+
+_cache = {}
+
+def cache_path(sym, tf): return os.path.join(CANDLE_DIR, f'{sym}_{tf}.csv')
+
+def load_cache(sym, tf):
+    rows = {}
+    p = cache_path(sym, tf)
+    if os.path.exists(p):
+        with open(p, newline='') as f:
+            for r in csv.reader(f):
+                if r and r[0].isdigit(): rows[int(r[0])] = r
+    return rows
+
+_saved_upto = {}
+def save_cache(sym, tf, rows):
+    p = cache_path(sym, tf); key = (sym, tf); upto = _saved_upto.get(key)
+    if upto is not None and os.path.exists(p):
+        new = [k for k in sorted(rows) if k > upto]
+        if new:
+            with open(p, 'a', newline='') as f:
+                w = csv.writer(f)
+                for k in new: w.writerow(rows[k])
+    else:
+        with open(p + '.tmp', 'w', newline='') as f:
+            w = csv.writer(f); w.writerow(['open_time','open','high','low','close','volume'])
+            for k in sorted(rows): w.writerow(rows[k])
+        os.replace(p + '.tmp', p)
+    if rows: _saved_upto[key] = max(rows)
+
+def closed_candles(sym, tf, now_ms, need=1000):
+    key = (sym, tf)
+    if key not in _cache:
+        _cache[key] = load_cache(sym, tf)
+        if _cache[key]: _saved_upto[key] = max(_cache[key])
+    rows = _cache[key]
+    step = TF_MS[tf]
+    last_closed_open = (now_ms // step) * step - step
+    start = max(rows) + step if rows else last_closed_open - (need - 1) * step
+    if start <= last_closed_open:
+        while start <= last_closed_open:
+            data = binance('/api/v3/klines', {'symbol': sym, 'interval': tf, 'startTime': start, 'limit': 1000})
+            time.sleep(REQUEST_PAUSE)
+            if not data: break
+            for k in data:
+                if int(k[6]) < now_ms:            # close_time passed -> candle is closed
+                    rows[int(k[0])] = [str(k[0]), k[1], k[2], k[3], k[4], k[5]]
+            nxt = int(data[-1][0]) + step
+            if nxt <= start or len(data) < 1000: break
+            start = nxt
+        save_cache(sym, tf, rows)
+    keys = sorted(k for k in rows if k <= last_closed_open)[-need:]
+    candles = []
+    for k in keys:
+        r = rows[k]
+        try: candles.append(Candle(str(k), float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5])))
+        except ValueError: pass
+    return candles
+
+
+# ---------------- State ----------------
+def load_state():
+    try:
+        with open(STATE_FILE) as f: st = json.load(f)
+    except Exception: st = {}
+    st.setdefault('sent', {}); st.setdefault('track', {})
+    return st
+
+def save_state(state):
+    with LOCK:
+        cutoff = time.time() - 60 * 86400
+        state['sent'] = {k: v for k, v in state['sent'].items() if v > cutoff}
+        state['track'] = {k: v for k, v in state['track'].items() if v['state'] != 'done' or v['created'] > cutoff}
+        with open(STATE_FILE + '.tmp', 'w') as f: json.dump(state, f)
+        os.replace(STATE_FILE + '.tmp', STATE_FILE)
+
+def write_log(row):
+    with LOCK:
+        new = not os.path.exists(LOG_FILE)
+        with open(LOG_FILE, 'a', newline='') as f:
+            w = csv.writer(f)
+            if new: w.writerow(['logged_at','event','symbol','tf','pattern','strength','e1','e2','sl','tp1','tp4','detail'])
+            w.writerow([datetime.now(TZ_JO).isoformat(timespec='seconds')] + row)
+
+def log_track(event, tr, detail=''):
+    write_log([event, tr['sym'], tr['tf'], tr['name'], tr['strength'], tr['e1'], tr['e2'], tr['sl'], tr['targets'][0], tr['targets'][3], detail])
+
+
+# ---------------- Messages ----------------
+def t_in(ms, tz): return datetime.fromtimestamp(ms / 1000, tz)
+
+def prospective_message(info, r):
+    tick = info['tick']
+    pts = []
+    if r['x'] is not None: pts.append(f'X: {clean_price(r["x"], tick)}')
+    pts += [f'A: {clean_price(r["a"], tick)}', f'B: {clean_price(r["b"], tick)}', f'C: {clean_price(r["c"], tick)}']
+    avg = (info['e1'] + info['e2']) / 2
+    sl_pct = abs(avg - info['sl']) / abs(avg) * 100
+    prefix = 'T' if info['dir'] == 'Bearish' else 'TP'
+    ms = info['formed_close_ms']
+    late = info.get('late_min')
+    lines = ([f'⏪ إشارة فائتة — صدرت قبل {late} دقيقة أثناء توقف البوت، وما زالت صالحة', ''] if late else []) + ['🔔 نموذج استباقي جديد (Prospective)',
+             f'العملة: {info["sym"]} | الفريم: {info["tf"]}',
+             f'النموذج: {info["name"]} | القوة: {info["strength"]}/6',
+             f'الاتجاه: {AR_DIR[info["dir"]]}', '',
+             ' | '.join(pts),
+             f'{"PRZ 2" if r.get("chosen") == 2 else "PRZ"}: E1 {clean_price(info["e1"], tick)} — E2 {clean_price(info["e2"], tick)}',
+             f'وقف الخسارة SL: {clean_price(info["sl"], tick)} ({sl_pct:.2f}% من متوسط الدخول)', '', 'الأهداف:']
+    lines += [f'{prefix}{k}: {clean_price(t, tick)}' for k, t in enumerate(info['targets'], 1)]
+    lines += ['', f'🕐 وقت صدور الإشارة (إغلاق الشمعة) — {t_in(ms, TZ_JO):%Y-%m-%d}',
+              f'🇯🇴 الأردن: {t_in(ms, TZ_JO):%H:%M}',
+              f'🇪🇬 مصر: {t_in(ms, TZ_EG):%H:%M}',
+              f'🇮🇶 العراق: {t_in(ms, TZ_IQ):%H:%M}', '',
+              'تنبيه آلي من المؤشر — ليس توصية مالية.']
+    return '\n'.join(lines)
+
+APEX_SEP = '───────────────────'
+APEX_DIGITS = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣']
+
+def apex_message(info, event_ms):
+    tick = info['tick']
+    e1, e2, sl = info['e1'], info['e2'], info['sl']
+    E1, E2, SL = (float(clean_price(v, tick)) for v in (e1, e2, sl))
+    lines = ['📈 Trader/ Suhaib AlMashhadani', APEX_SEP, '✨ بسم الله توكلت على الله ✨', APEX_SEP,
+             f'💎 PAIR: {info["sym"][:-4]}/USDT', '🔶 ENTRY ZONE:',
+             f'✨ ENTRY 1: {clean_price(e1, tick)}', f'✨ ENTRY 2: {clean_price(e2, tick)}', APEX_SEP, '🎯 TARGETS:']
+    for k, t in enumerate(info['targets']):
+        T = float(clean_price(t, tick))
+        lines += [f'{APEX_DIGITS[k]} T{k+1}: {clean_price(t, tick)} ({(T / E1 - 1) * 100:.2f}%)', APEX_SEP]
+    sl_pct = (SL / ((E1 + E2) / 2) - 1) * 100
+    now = t_in(event_ms, TZ_JO)
+    lines += [f'🛑 SL: {clean_price(sl, tick)} ({info["tf"]}) ({sl_pct:.2f}%)', APEX_SEP,
+              f'📅 Date: {now:%A} - {now:%Y-%m-%d}', f'⏰ Indicator Time:- {now:%H:%M} GMT+3', APEX_SEP,
+              '🟠️️️️ Platform: Binance', APEX_SEP, '☪️ الحكم الشرعي: مباح ✅']
+    return '\n'.join(lines)
+
+
+# ---------------- Prospective scan ----------------
+def make_settings(tick):
+    return Settings(tick_size=tick, patterns_type=DIRECTION, prospective_threshold=PROSPECTIVE_THRESHOLD,
+                    min_strength=MIN_STRENGTH, min_stop_loss=MIN_STOP_LOSS, max_stop_loss=MAX_STOP_LOSS,
+                    minimum_rrr=MINIMUM_RRR)
+
+def alert_key(sym, tf, direction, name, xt, at, bt, ct):
+    return '|'.join(map(str, (sym, tf, direction, name, xt, at, bt, ct)))
+
+def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS):
+    candles = closed_candles(sym, tf, now_ms)
+    if len(candles) < 100: return 0
+    res = scan(candles, make_settings(tick))
+    cs = res.candles; last = len(cs) - 1
+    # every pattern the engine still keeps alive (used to retire APEX tracking of invalidated patterns)
+    alive = set()
+    for p in res.active:
+        if not p.closed:
+            alive.add(alert_key(sym, tf, 'Bearish' if p.bearish else 'Bullish', p.name,
+                                cs[p.xi].timestamp if p.xi is not None else None,
+                                cs[p.ai].timestamp, cs[p.bi].timestamp, cs[p.ci].timestamp))
+    with LOCK:
+        for k, tr in state['track'].items():
+            if tr['sym'] == sym and tr['tf'] == tf and tr['state'] != 'done' and k not in alive:
+                tr['state'] = 'done'; tr['reason'] = 'pattern invalidated by indicator'
+                log_track('apex_stop', tr, tr['reason'])
+    sent = 0
+    for r in res.records():
+        if r['category'] != 'Prospective' or r['formed_bar'] is None: continue
+        if r['formed_bar'] < last - (catchup - 1): continue
+        late_min = None
+        if r['formed_bar'] < last:                    # missed while the bot was down: only if still actionable
+            if max(cs[k].high for k in range(r['formed_bar'] + 1, last + 1)) >= r['targets'][3]: continue   # ran to T4
+            late_min = int((now_ms - (int(cs[r['formed_bar']].timestamp) + TF_MS[tf])) / 60000)
+        key = alert_key(sym, tf, r['direction'], r['name'], r['x_time'], r['a_time'], r['b_time'], r['c_time'])
+        with LOCK:
+            if key in state['sent']: continue
+        info = {'key': key, 'sym': sym, 'tf': tf, 'tick': tick, 'name': r['name'], 'strength': r['strength'],
+                'dir': r['direction'], 'e1': r['e1'], 'e2': r['e2'], 'sl': r['sl'], 'targets': list(r['targets']),
+                'formed_close_ms': int(cs[r['formed_bar']].timestamp) + TF_MS[tf], 'late_min': late_min,
+                'x': r['x'], 'a': r['a'], 'b': r['b'], 'c': r['c'],
+                'x_time': r['x_time'], 'a_time': r['a_time'], 'b_time': r['b_time'], 'c_time': r['c_time']}
+        mid = tg_send(prospective_message(info, r), buttons_for(info, 'p'))
+        if not mid: continue
+        sent += 1
+        log(f'PROSPECTIVE sent: {sym} {tf} {r["name"]} strength {r["strength"]}' + (f' (missed, {late_min} min ago)' if late_min else ''))
+        with LOCK:
+            state['sent'][key] = time.time()
+            if r['direction'] == 'Bullish':
+                info.update(state='armed', apex_first=None, apex_count=0, prospective_msg=mid,
+                            last_min=info['formed_close_ms'], near_min=None, created=time.time())
+                state['track'][key] = info
+        log_track('prospective', info)
+    return sent
+
+def _safe_fetch(sym, tf, now_ms):
+    try: closed_candles(sym, tf, now_ms)
+    except Exception as e: log(f'{sym} {tf}: fetch error {e}')
+
+def run_cycle(tfs, ticks, state, catchup_hours=0):
+    now_ms = int(time.time() * 1000)
+    total = 0
+    from concurrent.futures import ThreadPoolExecutor
+    for tf in tfs:
+        with ThreadPoolExecutor(4) as ex:
+            list(ex.map(lambda s: _safe_fetch(s, tf, now_ms), list(ticks)))
+        for sym, tick in ticks.items():
+            cb = max(CATCHUP_BARS, int(round(catchup_hours * 3_600_000 / TF_MS[tf]))) if catchup_hours else CATCHUP_BARS
+            try: total += scan_symbol(sym, tf, tick, now_ms, state, cb)
+            except Exception as e: log(f'{sym} {tf}: error {e}')
+        log(f'{tf}: scanned {len(ticks)} coins, prospective alerts this cycle: {total}')
+    save_state(state)
+
+
+# ---------------- APEX live monitor ----------------
+def apex_step(tr, minutes, price, now_ms):
+    """Pure state machine. minutes = [(open_ms, high, low)] of 1m candles since the last check
+    (the newest one may still be forming). Returns 'send' when an APEX must go out now."""
+    if tr['state'] == 'done': return None
+    e1 = tr['e1']; t_stop = tr['targets'][APEX_STOP_TARGET - 1]
+    near = e1 * (1 + APEX_NEAR_PCT / 100)
+    seen = [m for m in minutes if m[0] + 60_000 > tr['formed_close_ms']]      # only after the signal candle closed
+    if any(lo <= e1 for _, _, lo in seen) or price <= e1:
+        tr['state'] = 'done'; tr['reason'] = 'entry 1 reached (order filled)'; return None
+    if any(hi >= t_stop for _, hi, _ in seen) or price >= t_stop:
+        tr['state'] = 'done'; tr['reason'] = f'T{APEX_STOP_TARGET} reached before entry'; return None
+    # "back to T1": if T1 lies inside the +1% zone (common), use the first target clearly above it,
+    # otherwise price would bounce between T1 and the zone and re-send every minute.
+    rearm = next((t for t in tr['targets'] if t >= near * (1 + APEX_REARM_GAP / 100)), tr['targets'][-1])
+    if tr['state'] == 'near':
+        after = [hi for st, hi, _ in seen if st > tr['near_min']]          # minutes fully after the APEX minute
+        if price >= rearm or any(hi >= rearm for hi in after):
+            tr['state'] = 'armed'
+    if tr['state'] == 'armed' and price <= near:
+        if tr.get('last_sent_ms') and now_ms - tr['last_sent_ms'] < APEX_MIN_GAP_MIN * 60_000:
+            return None                                                     # cooldown: try again later
+        tr['state'] = 'near'; tr['near_min'] = (now_ms // 60_000) * 60_000; tr['last_sent_ms'] = now_ms
+        return 'send'
+    return None
+
+def monitor_once(state):
+    with LOCK:
+        live = {k: json.loads(json.dumps(v)) for k, v in state['track'].items() if v['state'] != 'done'}
+    if not live: return
+    changed = False
+    for k, tr in live.items():
+        try:
+            if time.time() - tr['created'] > MAX_TRACK_DAYS * 86400:
+                tr['state'] = 'done'; tr['reason'] = 'expired'
+            else:
+                data = binance('/api/v3/klines', {'symbol': tr['sym'], 'interval': '1m', 'startTime': tr['last_min'], 'limit': 1000})
+                time.sleep(REQUEST_PAUSE)
+                if not data: continue
+                now_ms = int(time.time() * 1000)
+                minutes = [(int(d[0]), float(d[2]), float(d[3])) for d in data]
+                price = float(data[-1][4])
+                act = apex_step(tr, minutes, price, now_ms)
+                tr['last_min'] = minutes[-1][0]          # re-read the forming minute next time
+                if act == 'send':
+                    mid = tg_send(apex_message(tr, now_ms), buttons_for(tr, 'a'), reply_to=tr['apex_first'])
+                    if mid:
+                        tr['apex_count'] += 1
+                        if not tr['apex_first']: tr['apex_first'] = mid
+                        log(f'APEX #{tr["apex_count"]} sent: {tr["sym"]} {tr["name"]} price {price}')
+                        log_track('apex', tr, f'#{tr["apex_count"]} price {price}')
+                    else:
+                        tr['state'] = 'armed'             # retry on the next check
+            if tr['state'] == 'done':
+                log(f'APEX tracking ended: {tr["sym"]} {tr["name"]} — {tr.get("reason")}')
+                log_track('apex_stop', tr, tr.get('reason', ''))
+            with LOCK:
+                if k in state['track'] and state['track'][k]['state'] != 'done':
+                    state['track'][k] = tr; changed = True
+        except Exception as e:
+            log(f'monitor {tr["sym"]}: {e}')
+    if changed: save_state(state)
+
+def monitor_loop(state):
+    while True:
+        try: monitor_once(state)
+        except Exception as e: log(f'monitor error: {e}')
+        time.sleep(POLL_SEC)
+
+
+# ---------------- Main (self-healing) ----------------
+_monitor = None
+def ensure_monitor(state):
+    """(Re)start the APEX monitor thread if it is not running."""
+    global _monitor
+    if _monitor is None or not _monitor.is_alive():
+        _monitor = threading.Thread(target=monitor_loop, args=(state,), daemon=True, name='apex-monitor')
+        _monitor.start()
+        log('APEX monitor running')
+
+def run_bot(first=True):
+    global SITE_OK
+    for tf in TIMEFRAMES:
+        if tf not in TF_MS: raise ValueError(f'Unsupported timeframe {tf}')
+    log(f'Data folder: {setup_paths()}')
+    me = http_json(f'https://api.telegram.org/bot{BOT_TOKEN}/getMe')
+    log(f'Telegram bot: @{me["result"]["username"]}')
+    try:
+        urllib.request.urlopen(urllib.request.Request(SITE_URL, headers={'User-Agent': 'harmonic-bot'}), timeout=15)
+        SITE_OK = True
+    except Exception as e:
+        log(f'Signal page not reachable yet ({e}) — buttons will link to the apps directly.')
+    ticks = symbols_and_ticks()
+    log(f'Coins: {len(ticks)} | TF: {TIMEFRAMES} | strength>={MIN_STRENGTH} | SL {MIN_STOP_LOSS}-{MAX_STOP_LOSS}% | RRR {MINIMUM_RRR} | site: {SITE_OK}')
+    state = load_state()
+    if first and SEND_TEST_MESSAGE_ON_START:
+        ok = tg_send(f'✅ بوت الهارمونيك يعمل الآن\nالفريم: {", ".join(TIMEFRAMES)} | عدد العملات: {len(ticks)}\n'
+                     f'الفلاتر: القوة {MIN_STRENGTH}+ | الستوب {MIN_STOP_LOSS:g}%–{MAX_STOP_LOSS:g}% | RRR {MINIMUM_RRR}',
+                     [[{'text': '🌐 الموقع', 'url': SITE_URL, 'style': 'primary'}]] if SITE_OK else None, silent=True)
+        if not ok: raise RuntimeError('Could not post to the channel: make sure the bot is an ADMIN of the channel and CHAT_ID is right.')
+    ensure_monitor(state)
+    log(f'Start-up scan: also sending still-valid signals from the last {CATCHUP_HOURS_ON_START} hours (missed while down)')
+    run_cycle(TIMEFRAMES, ticks, state, catchup_hours=CATCHUP_HOURS_ON_START)
+    last_info = time.time()
+    while True:
+        now = time.time() * 1000
+        step = min(TF_MS[tf] for tf in TIMEFRAMES)
+        wake = (now // step + 1) * step + 4000
+        while time.time() * 1000 < wake:                       # sleep in short steps and keep the monitor alive
+            ensure_monitor(state)
+            time.sleep(max(1, min(30, (wake - time.time() * 1000) / 1000)))
+        now_ms = int(time.time() * 1000)
+        due = [tf for tf in TIMEFRAMES if (now_ms - 4000) % TF_MS[tf] < 60_000]
+        if time.time() - last_info > 12 * 3600:
+            try: ticks = symbols_and_ticks(); last_info = time.time()
+            except Exception as e: log(f'exchangeInfo refresh failed: {e}')
+        if due:
+            try: run_cycle(due, ticks, state)
+            except Exception as e: log(f'cycle error (continuing): {e!r}')
+
+def main():
+    """Supervisor: if anything fails (internet, Binance, Telegram, a bug), wait and start again by itself."""
+    attempt = 0
+    while True:
+        try:
+            run_bot(first=(attempt == 0))
+        except KeyboardInterrupt:
+            log('Stopped by user.'); break
+        except Exception as e:
+            attempt += 1
+            wait = min(300, 15 * attempt)
+            log(f'BOT ERROR: {e!r} — restarting by itself in {wait}s (restart #{attempt})')
+            traceback.print_exc()
+            time.sleep(wait)
+            if attempt > 3 and attempt % 4 == 0: attempt = 1   # keep retrying forever, without growing the wait
+
+
+if __name__ == '__main__':
+    main()
