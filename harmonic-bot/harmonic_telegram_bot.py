@@ -951,6 +951,76 @@ def tg_send(text, buttons=None, reply_to=None, silent=False):
     return None
 
 
+
+# ---------------- Settings from the website (docs/settings.json, edited from the site's settings page) ----------------
+SETTINGS_API = 'https://api.github.com/repos/mohammadnemrat1234-cell/orderbook-radar/contents/docs/settings.json'
+SETTINGS_RAW = 'https://raw.githubusercontent.com/mohammadnemrat1234-cell/orderbook-radar/main/docs/settings.json'
+USE_REMOTE_SETTINGS = os.environ.get('HSI_REMOTE_SETTINGS', '1') == '1'
+CHANNEL_ON = True; UPGRADE_ALERTS = True; TRADING_ON = True
+VISIBLE_PATTERNS = None          # None = all eight
+_remote_last = None; _remote_checked = 0; _qual_reset = False
+
+def _validated(j):
+    """Only known keys with sane values; anything wrong is ignored (the old value stays)."""
+    out = {}
+    def num(k, lo, hi, cast=float):
+        try:
+            v = cast(j[k])
+            if lo <= v <= hi: out[k] = v
+        except Exception: pass
+    for k in ('channel_on', 'upgrade_alerts', 'trading_on'):
+        if isinstance(j.get(k), bool): out[k] = j[k]
+    num('min_strength', 1, 6, int); num('min_stop_loss', 0, 50); num('max_stop_loss', 0.1, 50)
+    if 'min_stop_loss' in out and 'max_stop_loss' in out and out['min_stop_loss'] >= out['max_stop_loss']:
+        out.pop('min_stop_loss'); out.pop('max_stop_loss')
+    if j.get('minimum_rrr') in ('All Ratios', '1:1', '1.5:1', '2:1'): out['minimum_rrr'] = j['minimum_rrr']
+    try:
+        if float(j['prospective_threshold']) in (.382, .5, .618, .886, 1.): out['prospective_threshold'] = float(j['prospective_threshold'])
+    except Exception: pass
+    if isinstance(j.get('patterns'), list):
+        pats = tuple(x for x in NAMES if x in j['patterns'])
+        if pats: out['patterns'] = pats
+    num('apex_near_pct', 0.05, 10); num('apex_stop_target', 1, 7, int); num('apex_min_gap_min', 1, 1440, int)
+    num('catchup_hours', 0, 48); num('trade_usdt', 6, 100000); num('max_open_trades', 1, 50, int)
+    num('daily_max_loss_usdt', 0.5, 1000000)
+    return out
+
+def refresh_remote_settings(force=False):
+    """Read the settings saved from the website. Checked every 5 minutes; never crashes the bot."""
+    global _remote_last, _remote_checked, CHANNEL_ON, UPGRADE_ALERTS, TRADING_ON, VISIBLE_PATTERNS
+    global MIN_STRENGTH, MIN_STOP_LOSS, MAX_STOP_LOSS, MINIMUM_RRR, PROSPECTIVE_THRESHOLD
+    global APEX_NEAR_PCT, APEX_STOP_TARGET, APEX_MIN_GAP_MIN, CATCHUP_HOURS_ON_START, TRADE_USDT, MAX_OPEN_TRADES, DAILY_MAX_LOSS_USDT
+    if not USE_REMOTE_SETTINGS or (not force and time.time() - _remote_checked < 300): return
+    _remote_checked = time.time()
+    j = None
+    try:
+        import base64
+        r = http_json(SETTINGS_API, headers={'Accept': 'application/vnd.github+json'}, timeout=15)
+        j = json.loads(base64.b64decode(r['content']).decode())
+    except Exception:
+        try: j = http_json(SETTINGS_RAW + f'?t={int(time.time())}', timeout=15)
+        except Exception as e: log(f'website settings not readable ({e}) — keeping current settings'); return
+    v = _validated(j or {})
+    if v == _remote_last: return
+    global _qual_reset
+    first = _remote_last is None; _remote_last = v
+    if not first: _qual_reset = True     # new filters: don't post every old pattern that now happens to qualify
+    CHANNEL_ON = v.get('channel_on', CHANNEL_ON); UPGRADE_ALERTS = v.get('upgrade_alerts', UPGRADE_ALERTS)
+    TRADING_ON = v.get('trading_on', TRADING_ON); VISIBLE_PATTERNS = v.get('patterns', VISIBLE_PATTERNS)
+    MIN_STRENGTH = v.get('min_strength', MIN_STRENGTH)
+    MIN_STOP_LOSS = v.get('min_stop_loss', MIN_STOP_LOSS); MAX_STOP_LOSS = v.get('max_stop_loss', MAX_STOP_LOSS)
+    MINIMUM_RRR = v.get('minimum_rrr', MINIMUM_RRR); PROSPECTIVE_THRESHOLD = v.get('prospective_threshold', PROSPECTIVE_THRESHOLD)
+    APEX_NEAR_PCT = v.get('apex_near_pct', APEX_NEAR_PCT); APEX_STOP_TARGET = v.get('apex_stop_target', APEX_STOP_TARGET)
+    APEX_MIN_GAP_MIN = v.get('apex_min_gap_min', APEX_MIN_GAP_MIN); CATCHUP_HOURS_ON_START = v.get('catchup_hours', CATCHUP_HOURS_ON_START)
+    if not os.environ.get('TRADE_USDT_LOCK'):
+        TRADE_USDT = v.get('trade_usdt', TRADE_USDT); MAX_OPEN_TRADES = v.get('max_open_trades', MAX_OPEN_TRADES)
+        DAILY_MAX_LOSS_USDT = v.get('daily_max_loss_usdt', DAILY_MAX_LOSS_USDT)
+    txt = (f'القناة: {"تعمل" if CHANNEL_ON else "متوقفة"} | القوة {MIN_STRENGTH}+ | الستوب {MIN_STOP_LOSS:g}%–{MAX_STOP_LOSS:g}% | RRR {MINIMUM_RRR} | '
+           f'Threshold {PROSPECTIVE_THRESHOLD:g} | APEX {APEX_NEAR_PCT:g}% حتى T{APEX_STOP_TARGET} | تنبيه ارتفاع القوة: {"نعم" if UPGRADE_ALERTS else "لا"} | '
+           f'النماذج: {len(VISIBLE_PATTERNS or NAMES)}/8 | التداول: {"يعمل" if TRADING_ON else "موقوف"} {TRADE_USDT:g}$ × {MAX_OPEN_TRADES}')
+    log(('Website settings: ' if first else 'Website settings CHANGED: ') + txt)
+    if not first and 'tg_private' in globals(): tg_private('⚙️ تم تطبيق إعدادات جديدة من الموقع\n' + txt.replace(' | ', '\n'))
+
 # ---------------- Links & buttons ----------------
 def clean_price(v, tick):
     """Tick-rounded price without trailing zeros (0.0980 -> 0.098), like the APEX example."""
@@ -1070,7 +1140,7 @@ def load_state():
     try:
         with open(STATE_FILE) as f: st = json.load(f)
     except Exception: st = {}
-    st.setdefault('sent', {}); st.setdefault('track', {}); st.setdefault('trades', {})
+    st.setdefault('sent', {}); st.setdefault('track', {}); st.setdefault('trades', {}); st.setdefault('qual', {})
     return st
 
 def save_state(state):
@@ -1107,7 +1177,8 @@ def prospective_message(info, r):
     prefix = 'T' if info['dir'] == 'Bearish' else 'TP'
     ms = info['formed_close_ms']
     late = info.get('late_min')
-    lines = ([f'⏪ إشارة فائتة — صدرت قبل {late} دقيقة أثناء توقف البوت، وما زالت صالحة', ''] if late else []) + ['🔔 نموذج استباقي جديد (Prospective)',
+    up = info.get('upgraded_ms')
+    lines = ([f'⬆️ النموذج أصبح الآن ضمن شروط القناة (القوة الآن {info["strength"]}/6)', '(ظهر على المؤشر سابقاً قبل أن يستوفي الشروط — غالباً بقوة أقل — ولم يُلمس الدخول بعد)', ''] if up else []) + ([f'⏪ إشارة فائتة — صدرت قبل {late} دقيقة أثناء توقف البوت، وما زالت صالحة', ''] if late else []) + ['🔔 نموذج استباقي جديد (Prospective)',
              f'العملة: {info["sym"]} | الفريم: {info["tf"]}',
              f'النموذج: {info["name"]} | القوة: {info["strength"]}/6',
              f'الاتجاه: {AR_DIR[info["dir"]]}', '',
@@ -1118,8 +1189,10 @@ def prospective_message(info, r):
     lines += ['', f'🕐 وقت صدور الإشارة (إغلاق الشمعة) — {t_in(ms, TZ_JO):%Y-%m-%d}',
               f'🇯🇴 الأردن: {t_in(ms, TZ_JO):%H:%M}',
               f'🇪🇬 مصر: {t_in(ms, TZ_EG):%H:%M}',
-              f'🇮🇶 العراق: {t_in(ms, TZ_IQ):%H:%M}', '',
-              'تنبيه آلي من المؤشر — ليس توصية مالية.']
+              f'🇮🇶 العراق: {t_in(ms, TZ_IQ):%H:%M}', '']
+    if up:
+        lines += [f'⬆️ وقت ارتفاع القوة: 🇯🇴 {t_in(up, TZ_JO):%H:%M} | 🇪🇬 {t_in(up, TZ_EG):%H:%M} | 🇮🇶 {t_in(up, TZ_IQ):%H:%M}', '']
+    lines += ['تنبيه آلي من المؤشر — ليس توصية مالية.']
     return '\n'.join(lines)
 
 APEX_SEP = '───────────────────'
@@ -1147,7 +1220,7 @@ def apex_message(info, event_ms):
 def make_settings(tick):
     return Settings(tick_size=tick, patterns_type=DIRECTION, prospective_threshold=PROSPECTIVE_THRESHOLD,
                     min_strength=MIN_STRENGTH, min_stop_loss=MIN_STOP_LOSS, max_stop_loss=MAX_STOP_LOSS,
-                    minimum_rrr=MINIMUM_RRR)
+                    minimum_rrr=MINIMUM_RRR, **({'visible': VISIBLE_PATTERNS} if VISIBLE_PATTERNS else {}))
 
 def alert_key(sym, tf, direction, name, xt, at, bt, ct):
     return '|'.join(map(str, (sym, tf, direction, name, xt, at, bt, ct)))
@@ -1170,19 +1243,30 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS):
                 tr['state'] = 'done'; tr['reason'] = 'pattern invalidated by indicator'
                 log_track('apex_stop', tr, tr['reason'])
     sent = 0
+    qk = f'{sym}|{tf}'
+    with LOCK: prevq = state.setdefault('qual', {}).get(qk)
+    prevq = set(prevq) if prevq is not None else None
+    curq = []
     for r in res.records():
         if r['category'] != 'Prospective' or r['formed_bar'] is None: continue
-        if r['formed_bar'] < last - (catchup - 1): continue
-        late_min = None
-        if r['formed_bar'] < last:                    # missed while the bot was down: only if still actionable
-            if max(cs[k].high for k in range(r['formed_bar'] + 1, last + 1)) >= r['targets'][3]: continue   # ran to T4
-            late_min = int((now_ms - (int(cs[r['formed_bar']].timestamp) + TF_MS[tf])) / 60000)
         key = alert_key(sym, tf, r['direction'], r['name'], r['x_time'], r['a_time'], r['b_time'], r['c_time'])
+        curq.append(key)
+        fresh = r['formed_bar'] >= last - (catchup - 1)
+        # pattern appeared earlier with strength < MIN_STRENGTH and only now reached it (e.g. 3 -> 4)
+        upgraded = (not fresh) and prevq is not None and key not in prevq
+        if upgraded and not UPGRADE_ALERTS: continue
+        if not (fresh or upgraded): continue
+        if not CHANNEL_ON: continue                   # paused from the website (still remembered as qualified)
+        late_min = None
+        if r['formed_bar'] < last:                    # older pattern: only if still actionable
+            if max(cs[k].high for k in range(r['formed_bar'] + 1, last + 1)) >= r['targets'][3]: continue   # ran to T4
+            if not upgraded: late_min = int((now_ms - (int(cs[r['formed_bar']].timestamp) + TF_MS[tf])) / 60000)
         with LOCK:
             if key in state['sent']: continue
         info = {'key': key, 'sym': sym, 'tf': tf, 'tick': tick, 'name': r['name'], 'strength': r['strength'],
                 'dir': r['direction'], 'e1': r['e1'], 'e2': r['e2'], 'sl': r['sl'], 'targets': list(r['targets']),
                 'formed_close_ms': int(cs[r['formed_bar']].timestamp) + TF_MS[tf], 'late_min': late_min,
+                'upgraded_ms': (int(cs[last].timestamp) + TF_MS[tf]) if upgraded else None,
                 'x': r['x'], 'a': r['a'], 'b': r['b'], 'c': r['c'],
                 'x_time': r['x_time'], 'a_time': r['a_time'], 'b_time': r['b_time'], 'c_time': r['c_time']}
         mid = tg_send(prospective_message(info, r), buttons_for(info, 'p'))
@@ -1197,6 +1281,7 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS):
                 state['track'][key] = info
         log_track('prospective', info)
         trader_on_signal(info, state)
+    with LOCK: state['qual'][qk] = curq
     return sent
 
 def _safe_fetch(sym, tf, now_ms):
@@ -1204,6 +1289,11 @@ def _safe_fetch(sym, tf, now_ms):
     except Exception as e: log(f'{sym} {tf}: fetch error {e}')
 
 def run_cycle(tfs, ticks, state, catchup_hours=0):
+    global _qual_reset
+    refresh_remote_settings(force=True)
+    if _qual_reset:
+        with LOCK: state['qual'] = {}
+        _qual_reset = False
     now_ms = int(time.time() * 1000)
     total = 0
     from concurrent.futures import ThreadPoolExecutor
@@ -1283,7 +1373,7 @@ def monitor_once(state):
 
 def monitor_loop(state):
     while True:
-        try: monitor_once(state)
+        try: refresh_remote_settings(); monitor_once(state)
         except Exception as e: log(f'monitor error: {e}')
         time.sleep(POLL_SEC)
 
@@ -1449,6 +1539,7 @@ def _today_loss(state):
 def trader_on_signal(info, state):
     """Called once for every new bullish signal that was posted to the channel."""
     if not (TRADING and TRADING_READY) or info['dir'] != 'Bullish': return
+    if not TRADING_ON: tg_private(f'⏸ {info["sym"]}: إشارة جديدة لكن التداول موقوف من الموقع — لم يتم الدخول'); return
     sym = info['sym']
     with LOCK:
         trades = state.setdefault('trades', {})
@@ -1681,6 +1772,7 @@ def run_bot(first=True):
         SITE_OK = True
     except Exception as e:
         log(f'Signal page not reachable yet ({e}) — buttons will link to the apps directly.')
+    refresh_remote_settings(force=True)
     ticks = symbols_and_ticks()
     log(f'Coins: {len(ticks)} | TF: {TIMEFRAMES} | strength>={MIN_STRENGTH} | SL {MIN_STOP_LOSS}-{MAX_STOP_LOSS}% | RRR {MINIMUM_RRR} | site: {SITE_OK}')
     state = load_state()

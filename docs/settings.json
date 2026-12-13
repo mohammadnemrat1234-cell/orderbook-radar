@@ -1,0 +1,19 @@
+{
+  "channel_on": true,
+  "min_strength": 4,
+  "min_stop_loss": 1,
+  "max_stop_loss": 4,
+  "minimum_rrr": "1.5:1",
+  "prospective_threshold": 1,
+  "patterns": ["Gartley", "Bat", "Alt Bat", "Butterfly", "Shark", "Crab", "Deep Crab", "Lightning Bolt"],
+  "upgrade_alerts": true,
+  "apex_near_pct": 0.6,
+  "apex_stop_target": 4,
+  "apex_min_gap_min": 15,
+  "catchup_hours": 3,
+  "trading_on": true,
+  "trade_usdt": 50,
+  "max_open_trades": 3,
+  "daily_max_loss_usdt": 15,
+  "updated": "2026-12-14T00:00:00+03:00"
+}

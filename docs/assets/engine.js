@@ -692,7 +692,7 @@ function replay(candles, cfg, opts) {
 }
 
 /* ---------- live APEX facts (same thresholds as the bot) ---------- */
-const APEX = { NEAR_PCT: 1.0, STOP_TARGET: 4 };
+const APEX = { NEAR_PCT: 0.6, STOP_TARGET: 4 };
 
 const HSI = { NAMES, STATUSES, Settings, Engine, Result, Pattern, scan, display_zones, display_pattern, zone_eligible,
   zone_reason, status_visible, fib_error, replay, atrPct, volRatio, stop_price, makePrice, validCandle, APEX, version: 'V26-js-1' };

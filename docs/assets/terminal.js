@@ -227,7 +227,7 @@ function slow() {
     ['SCANNED', `${scanning ? S.prog.done : P.coins || S.scans.size}/${total}`, scanning ? (S.phase === 'fetch' ? 'syncing candles' : 'V26 engine running') : S.lastScanAt ? 'last scan ' + fmtT(S.lastScanAt) : 'starting…'],
     ['PATTERNS', P.found, 'live harmonic patterns'],
     ['QUALIFIED', `<span class="gold">${P.signals}</span>`, fresh ? `${fresh} new this hour` : 'strength ≥4 · stop 1–4% · R:R ≥1.5'],
-    ['APEX ZONE', apex, 'within 0.6% of entry 1'],
+    ['APEX ZONE', apex, `within ${HS.SET.apex_near_pct}% of entry 1`],
     ['BTC 24H', `<span class="${btc >= 0 ? 'up' : 'dn'}">${pc(btc)}</span>`, fp(S.px.BTCUSDT, 'BTCUSDT')],
     ['BREADTH', `<span class="up">${ups}</span><span class="dim">/</span><span class="dn">${dns}</span>`, 'pairs up / down 24h'],
     ['STREAM', `${mps}<span class="dim" style="font-size:12px"> msg/s</span>`, S.wsState === 'live' ? 'Binance WebSocket live' : S.wsState],

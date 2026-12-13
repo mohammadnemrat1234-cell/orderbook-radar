@@ -11,6 +11,21 @@ const CHANNEL = 'https://t.me/Suhaib_HSI_Signals_bot';
 const LAYOUT = 'l_73991f5a-8616-4896-a6bf-72edab07eeeb';
 // The bot's filters (Telegram channel) — the site uses exactly the same ones.
 const BOT = { patterns_type: 'Bullish Patterns', prospective_threshold: 1, min_strength: 4, min_stop_loss: 1, max_stop_loss: 4, minimum_rrr: '1.5:1' };
+// Settings page (docs/settings.json) — the bot and the site both read this file.
+const SET = { apex_near_pct: 0.6, apex_stop_target: 4 };
+function applySettings(j) {
+  if (!j) return;
+  Object.assign(SET, j);
+  for (const k of ['prospective_threshold', 'min_strength', 'min_stop_loss', 'max_stop_loss', 'minimum_rrr']) if (j[k] != null) BOT[k] = j[k];
+  if (Array.isArray(j.patterns) && j.patterns.length) BOT.visible = j.patterns.slice();
+}
+async function loadSettings() {
+  try { const r = await fetch('settings.json?t=' + Date.now(), { cache: 'no-store' }); if (r.ok) applySettings(await r.json()); } catch (e) {}
+}
+const apexMul = () => 1 + (+SET.apex_near_pct || 0.6) / 100;
+const rrNum = () => BOT.minimum_rrr === 'All Ratios' ? 0 : parseFloat(BOT.minimum_rrr);
+const rulesAr = () => `القوة ${BOT.min_strength}+، الستوب ${BOT.min_stop_loss}–${BOT.max_stop_loss}%، العائد/المخاطرة ${BOT.minimum_rrr === 'All Ratios' ? 'أي نسبة' : rrNum() + '+'}`;
+const rulesEn = () => `strength ≥${BOT.min_strength} · stop ${BOT.min_stop_loss}–${BOT.max_stop_loss}% · R:R ≥${rrNum()}`;
 // Permitted (halal) list dated 13/11/2026, limited to the 211 pairs trading against USDT on Binance Spot.
 const COINS = ('0G 2Z ACH ACT ADA AGLD AIXBT ALGO ALPINE ALT AMP ANKR APE API3 APT ARB ARKM ARK ARPA AR ASTR ATOM AT AVA AVAX AWE AXL BANANA BAND BAT BCH BEAMX BICO BIO BMT BREV BTC BTTC CELO CELR CFX CGPT CHR CHZ CKB COOKIE CTK CTSI C CVC CYBER DASH DCR DEXE DGB DIA DOGE DOT DUSK EDU EGLD EIGEN ENJ ENSO ENS ERA ESP ETC ETH FET FIDA FIL FLUX GALA GAS GLMR GLM GMT GPS GRAM GRT GTC G HBAR HIVE HOLO HOT HYPER ICP ID IMX INIT IOST IOTA IOTX IO IQ JASMY KAIA KAITO KGST KITE KSM LA LINEA LINK LPT LSK LTC LUMIA LUNA MAGIC MANA MANTA MASK MEGA METIS ME MINA MIRA MOVE MOVR MTL NEAR NEWT NIGHT NIL ONE ONG OPEN OP ORDI PARTI PHA POL POLYX PORTAL POWR PROM PROVE PUNDIX PYTH QKC QNT QTUM RAD RARE RENDER REQ RLC RONIN ROSE RSR RVN SAGA SAHARA SAND SAPIEN SCR SC SEI SENT SFP SHELL SIGN SKL SOL SOMI SOPH SSV STEEM STRAX STX SUI S SXT TAO TFUEL THETA TIA TNSR TOWNS TRB TRX TWT VANA VET VIRTUAL VTHO WAL WAXP WCT WIN WLD W XAI XEC XLM XNO XPL XRP XTZ XVG ZAMA ZEC ZEN ZIL ZKC ZKP ZK ZRO')
   .split(' ').map(c => c + 'USDT');
@@ -18,7 +33,7 @@ const TVI = { '15m': '15', '30m': '30', '1h': '60', '2h': '120', '4h': '240', '1
 const TF_MS = { '15m': 9e5, '30m': 18e5, '1h': 36e5, '2h': 72e5, '4h': 144e5, '1d': 864e5 };
 const Q = new URLSearchParams(location.search);
 const TF = TVI[Q.get('tf')] ? Q.get('tf') : '1h';
-Object.assign(HS, { API, WSS, CHANNEL, LAYOUT, BOT, COINS, TVI, TF_MS, TF, Q });
+Object.assign(HS, { API, WSS, CHANNEL, LAYOUT, BOT, SET, COINS, TVI, TF_MS, TF, Q, apexMul, rulesAr, rulesEn, rrNum, applySettings, loadSettings });
 
 /* ---------- helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -261,7 +276,7 @@ HS.liveState = function (r) {
   if (p != null && p <= r.e1) return { k: 'in', t: 'AT ENTRY', ar: 'عند الدخول' };
   const t4 = r.targets[3];
   if ((r.maxHighSince != null && r.maxHighSince >= t4) || (p != null && p >= t4)) return { k: 'off', t: 'T4 RUN', ar: 'وصل الهدف 4 قبل الدخول' };
-  if (p != null && p <= r.e1 * 1.006) return { k: 'apex', t: 'APEX ZONE', ar: 'منطقة APEX' };
+  if (p != null && p <= r.e1 * apexMul()) return { k: 'apex', t: 'APEX ZONE', ar: 'منطقة APEX' };
   if (r.fresh) return { k: 'fresh', t: 'NEW', ar: 'جديدة' };
   return { k: 'wait', t: 'WAITING', ar: 'بانتظار الدخول' };
 };
@@ -451,7 +466,8 @@ HS.boot = async function () {
   if (Q.get('go')) { $('#tape').classList.add('hide'); goMode(); return; }
   const sp = Q.get('s'); if (sp) { S.focus = sp.toUpperCase(); S.userFocus = true; }
   // the scanner (V26 engine) runs in a worker so the page stays smooth
-  W = new Worker('assets/worker.js?v=11');
+  await loadSettings();
+  W = new Worker('assets/worker.js?v=12');
   W.onmessage = e => onWorker(e.data);
   W.onerror = e => HS.log('err', 'worker error: ' + (e.message || e));
   window.addEventListener('hashchange', route);

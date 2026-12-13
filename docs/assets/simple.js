@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 const { S, $, esc, fp, pc, base, fmtT, fmtD, tz, TF, TF_MS, Q, CHANNEL } = HS;
-const AR_REASON = { strength: r => `القوة ${r.strength}/6 — المطلوب 4 فأكثر`, sl: r => `الستوب ${slPct(r).toFixed(2)}% — المطلوب بين 1% و4%`, rrr: r => `العائد/المخاطرة ${rr(r).toFixed(2)} — المطلوب 1.5 فأكثر`, overlap: () => 'نموذج مكرر على نفس النقطة X وأضعف تطابقاً' };
+const AR_REASON = { strength: r => `القوة ${r.strength}/6 — المطلوب ${HS.BOT.min_strength} فأكثر`, sl: r => `الستوب ${slPct(r).toFixed(2)}% — المطلوب بين ${HS.BOT.min_stop_loss}% و${HS.BOT.max_stop_loss}%`, rrr: r => `العائد/المخاطرة ${rr(r).toFixed(2)} — المطلوب ${HS.rrNum()} فأكثر`, overlap: () => 'نموذج مكرر على نفس النقطة X وأضعف تطابقاً' };
 const slPct = r => { const a = (r.e1 + r.e2) / 2; return 100 * (a - r.sl) / a; };
 const rr = r => { const a = (r.e1 + r.e2) / 2; return (r.targets[0] - a) / (a - r.sl); };
 const dots = n => `<span class="sdots" style="margin:0">${'<i class="on"></i>'.repeat(n)}${'<i></i>'.repeat(6 - n)}</span>`;
@@ -15,12 +15,12 @@ function listMount(el) {
   HS.want(['btcusdt@miniTicker']);
   el.innerHTML = `<div class="simple">
     <div class="card"><h1>الإشارات الحية</h1>
-      <div class="lead">نماذج هارمونيك مؤهلة الآن على العملات المباحة فقط — بنفس شروط بوت القناة تماماً (القوة 4+، الستوب 1–4%، العائد/المخاطرة 1.5+)، ومحسوبة لحظياً داخل جهازك من بيانات Binance.</div>
+      <div class="lead">نماذج هارمونيك مؤهلة الآن على العملات المباحة فقط — بنفس شروط بوت القناة تماماً (${HS.rulesAr()})، ومحسوبة لحظياً داخل جهازك من بيانات Binance.</div>
       <div class="eyebrow" style="margin:12px 0 0"><span class="dot"></span><span id="scanLine">جارٍ الفحص…</span></div></div>
     <div class="segs"><button data-t="q" class="on">مؤهلة الآن <span id="nq" class="num"></span></button><button data-t="n">قريبة من التأهل <span id="nn" class="num"></span></button></div>
     <div id="list"></div>
     <div class="card"><div class="eyebrow">كيف تعمل الإشارات</div>
-      <div class="note" style="line-height:2">1) <b>نموذج استباقي</b>: يظهر عند إغلاق الشمعة مع منطقة الدخول PRZ والأهداف.<br>2) <b>تنبيه APEX</b>: حين يقترب السعر لمسافة 0.6% فوق الدخول الأول، ويتكرر إن صعد للهدف ثم عاد.<br>3) يتوقف التنبيه عند تنفيذ الدخول الأول أو وصول السعر للهدف الرابع.</div></div>
+      <div class="note" style="line-height:2">1) <b>نموذج استباقي</b>: يظهر عند إغلاق الشمعة مع منطقة الدخول PRZ والأهداف.<br>2) <b>تنبيه APEX</b>: حين يقترب السعر لمسافة ${HS.SET.apex_near_pct}% فوق الدخول الأول، ويتكرر إن صعد للهدف ثم عاد.<br>3) يتوقف التنبيه عند تنفيذ الدخول الأول أو وصول السعر للهدف ${HS.SET.apex_stop_target}.</div></div>
     <a class="app primary" href="${CHANNEL}" target="_blank" rel="noopener" style="margin-bottom:10px">انضم إلى القناة</a>
     <div class="halal">☪️ العملات من القائمة المباحة فقط ✅</div>
     <div class="foot">تنبيهات آلية من مؤشر Suhaib Harmonic Strategy — ليست توصية مالية.</div></div>`;
@@ -149,14 +149,14 @@ function sigSlow() {
   if (p <= sig.sl) s = 'السعر <b>تحت وقف الخسارة</b>';
   else if (p <= sig.e2) s = 'السعر <b>بين الدخول الثاني والستوب</b>';
   else if (p <= sig.e1) s = 'السعر <b>داخل منطقة الدخول</b>';
-  else if (p <= sig.e1 * 1.006) s = `<b>منطقة APEX</b> — فوق الدخول الأول بـ <b class="num">${d.toFixed(2)}%</b>`;
+  else if (p <= sig.e1 * HS.apexMul()) s = `<b>منطقة APEX</b> — فوق الدخول الأول بـ <b class="num">${d.toFixed(2)}%</b>`;
   else if (t4 && p >= t4) s = 'السعر <b>فوق الهدف الرابع</b>';
   else s = `فوق الدخول الأول بـ <b class="num">${d.toFixed(2)}%</b>`;
   $('#sgState').innerHTML = s;
   const t1 = sig.targets[0]; $('#sgMeter').style.width = Math.max(0, Math.min(100, (t1 - p) / (t1 - sig.e1) * 100)).toFixed(1) + '%';
   const b = $('#sgBadge'); const cat = sig.rec ? sig.rec.category : '';
   if (cat.startsWith('Active')) { b.className = 'badge b-g'; b.textContent = cat === 'Active (Targets Hit)' ? 'تحقق هدف' : 'داخل الصفقة'; }
-  else if (sig.mode === 'a' || p <= sig.e1 * 1.006) { b.className = 'badge b-a'; b.textContent = 'APEX — اقترب من الدخول'; }
+  else if (sig.mode === 'a' || p <= sig.e1 * HS.apexMul()) { b.className = 'badge b-a'; b.textContent = 'APEX — اقترب من الدخول'; }
   else { b.className = 'badge b-p'; b.textContent = 'نموذج استباقي'; }
 }
 function sigFrame(t) {
