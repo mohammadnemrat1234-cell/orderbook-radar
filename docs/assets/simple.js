@@ -20,7 +20,7 @@ function listMount(el) {
     <div class="segs"><button data-t="q" class="on">مؤهلة الآن <span id="nq" class="num"></span></button><button data-t="n">قريبة من التأهل <span id="nn" class="num"></span></button></div>
     <div id="list"></div>
     <div class="card"><div class="eyebrow">كيف تعمل الإشارات</div>
-      <div class="note" style="line-height:2">1) <b>نموذج استباقي</b>: يظهر عند إغلاق الشمعة مع منطقة الدخول PRZ والأهداف.<br>2) <b>تنبيه APEX</b>: حين يقترب السعر لمسافة 1% فوق الدخول الأول، ويتكرر إن صعد للهدف ثم عاد.<br>3) يتوقف التنبيه عند تنفيذ الدخول الأول أو وصول السعر للهدف الرابع.</div></div>
+      <div class="note" style="line-height:2">1) <b>نموذج استباقي</b>: يظهر عند إغلاق الشمعة مع منطقة الدخول PRZ والأهداف.<br>2) <b>تنبيه APEX</b>: حين يقترب السعر لمسافة 0.6% فوق الدخول الأول، ويتكرر إن صعد للهدف ثم عاد.<br>3) يتوقف التنبيه عند تنفيذ الدخول الأول أو وصول السعر للهدف الرابع.</div></div>
     <a class="app primary" href="${CHANNEL}" target="_blank" rel="noopener" style="margin-bottom:10px">انضم إلى القناة</a>
     <div class="halal">☪️ العملات من القائمة المباحة فقط ✅</div>
     <div class="foot">تنبيهات آلية من مؤشر Suhaib Harmonic Strategy — ليست توصية مالية.</div></div>`;
@@ -149,14 +149,14 @@ function sigSlow() {
   if (p <= sig.sl) s = 'السعر <b>تحت وقف الخسارة</b>';
   else if (p <= sig.e2) s = 'السعر <b>بين الدخول الثاني والستوب</b>';
   else if (p <= sig.e1) s = 'السعر <b>داخل منطقة الدخول</b>';
-  else if (p <= sig.e1 * 1.01) s = `<b>منطقة APEX</b> — فوق الدخول الأول بـ <b class="num">${d.toFixed(2)}%</b>`;
+  else if (p <= sig.e1 * 1.006) s = `<b>منطقة APEX</b> — فوق الدخول الأول بـ <b class="num">${d.toFixed(2)}%</b>`;
   else if (t4 && p >= t4) s = 'السعر <b>فوق الهدف الرابع</b>';
   else s = `فوق الدخول الأول بـ <b class="num">${d.toFixed(2)}%</b>`;
   $('#sgState').innerHTML = s;
   const t1 = sig.targets[0]; $('#sgMeter').style.width = Math.max(0, Math.min(100, (t1 - p) / (t1 - sig.e1) * 100)).toFixed(1) + '%';
   const b = $('#sgBadge'); const cat = sig.rec ? sig.rec.category : '';
   if (cat.startsWith('Active')) { b.className = 'badge b-g'; b.textContent = cat === 'Active (Targets Hit)' ? 'تحقق هدف' : 'داخل الصفقة'; }
-  else if (sig.mode === 'a' || p <= sig.e1 * 1.01) { b.className = 'badge b-a'; b.textContent = 'APEX — اقترب من الدخول'; }
+  else if (sig.mode === 'a' || p <= sig.e1 * 1.006) { b.className = 'badge b-a'; b.textContent = 'APEX — اقترب من الدخول'; }
   else { b.className = 'badge b-p'; b.textContent = 'نموذج استباقي'; }
 }
 function sigFrame(t) {

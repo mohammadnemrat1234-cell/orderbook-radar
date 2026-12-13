@@ -819,7 +819,7 @@ def main():
 #  (1) Prospective alert: pattern appears as "Prospective" (threshold 1)
 #      on a CLOSED candle and passes the display filters.
 #  (2) APEX alert (live price): first when price comes within +1% above
-#      ENTRY 1; re-sent (as a reply to the first APEX) every time price
+#      ENTRY 1 (0.6%); re-sent (as a reply to the first APEX) every time price
 #      goes back up to T1 and then returns to +1% above ENTRY 1.
 #      Stops for good when price reaches ENTRY 1 (order filled) or T4.
 #  (3) Self-healing: any error is caught and the bot restarts itself; on every
@@ -847,7 +847,7 @@ PROSPECTIVE_THRESHOLD = 1.0
 MIN_STRENGTH = 4                     # only strength 4, 5, 6
 MIN_STOP_LOSS, MAX_STOP_LOSS = 1.0, 4.0   # % from average entry
 MINIMUM_RRR = '1.5:1'
-APEX_NEAR_PCT = 1.0                  # APEX when price <= ENTRY 1 * (1 + 1%)
+APEX_NEAR_PCT = 0.6                  # APEX when price <= ENTRY 1 * (1 + 0.6%)
 APEX_STOP_TARGET = 4                 # stop APEX after price reaches T4
 APEX_REARM_GAP = 0.3                 # re-arm target must sit at least 0.3% above the +1% zone (T1, else T2, ...)
 APEX_MIN_GAP_MIN = 15                # at least 15 minutes between two APEX messages of the same pattern

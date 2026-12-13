@@ -261,7 +261,7 @@ HS.liveState = function (r) {
   if (p != null && p <= r.e1) return { k: 'in', t: 'AT ENTRY', ar: 'عند الدخول' };
   const t4 = r.targets[3];
   if ((r.maxHighSince != null && r.maxHighSince >= t4) || (p != null && p >= t4)) return { k: 'off', t: 'T4 RUN', ar: 'وصل الهدف 4 قبل الدخول' };
-  if (p != null && p <= r.e1 * 1.01) return { k: 'apex', t: 'APEX ZONE', ar: 'منطقة APEX' };
+  if (p != null && p <= r.e1 * 1.006) return { k: 'apex', t: 'APEX ZONE', ar: 'منطقة APEX' };
   if (r.fresh) return { k: 'fresh', t: 'NEW', ar: 'جديدة' };
   return { k: 'wait', t: 'WAITING', ar: 'بانتظار الدخول' };
 };
@@ -451,7 +451,7 @@ HS.boot = async function () {
   if (Q.get('go')) { $('#tape').classList.add('hide'); goMode(); return; }
   const sp = Q.get('s'); if (sp) { S.focus = sp.toUpperCase(); S.userFocus = true; }
   // the scanner (V26 engine) runs in a worker so the page stays smooth
-  W = new Worker('assets/worker.js?v=10');
+  W = new Worker('assets/worker.js?v=11');
   W.onmessage = e => onWorker(e.data);
   W.onerror = e => HS.log('err', 'worker error: ' + (e.message || e));
   window.addEventListener('hashchange', route);
