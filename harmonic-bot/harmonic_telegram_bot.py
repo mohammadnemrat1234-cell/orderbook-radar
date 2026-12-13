@@ -1323,8 +1323,12 @@ def apex_step(tr, minutes, price, now_ms):
     seen = [m for m in minutes if m[0] + 60_000 > tr['formed_close_ms']]      # only after the signal candle closed
     if any(lo <= e1 for _, _, lo in seen) or price <= e1:
         tr['state'] = 'done'; tr['reason'] = 'entry 1 reached (order filled)'; return None
+    c = tr.get('c')                                   # bullish: price breaks above point C before entry -> pattern failed
+    if c and (any(hi > c for _, hi, _ in seen) or price > c):
+        tr['state'] = 'done'; tr['reason'] = 'C broken before entry (pattern invalidated)'; return 'cancel'
+    if tr['state'] == 'watch': return None             # APEX finished (T4), still watching for a C break
     if any(hi >= t_stop for _, hi, _ in seen) or price >= t_stop:
-        tr['state'] = 'done'; tr['reason'] = f'T{APEX_STOP_TARGET} reached before entry'; return None
+        tr['state'] = 'watch'; tr['reason'] = f'T{APEX_STOP_TARGET} reached before entry'; return None
     # "back to T1": if T1 lies inside the +1% zone (common), use the first target clearly above it,
     # otherwise price would bounce between T1 and the zone and re-send every minute.
     rearm = next((t for t in tr['targets'] if t >= near * (1 + APEX_REARM_GAP / 100)), tr['targets'][-1])
@@ -1357,6 +1361,12 @@ def monitor_once(state):
                 price = float(data[-1][4])
                 act = apex_step(tr, minutes, price, now_ms)
                 tr['last_min'] = minutes[-1][0]          # re-read the forming minute next time
+                if act == 'cancel':
+                    mid = tg_send(f'❌ أُلغيت الصفقة — {tr["sym"]} | {tr["tf"]} | {tr["name"]}\n'
+                                  f'السبب: السعر ارتفع وكسر النقطة C ({clean_price(tr["c"], tr["tick"])}) قبل الوصول للدخول، ففشل النموذج.',
+                                  reply_to=tr.get('apex_first') or tr.get('prospective_msg'))
+                    log(f'CANCEL sent: {tr["sym"]} {tr["tf"]} {tr["name"]} (C broken)')
+                    log_track('cancel', tr, 'C broken before entry')
                 if act == 'send':
                     mid = tg_send(apex_message(tr, now_ms), buttons_for(tr, 'a'), reply_to=tr['apex_first'])
                     if mid:
