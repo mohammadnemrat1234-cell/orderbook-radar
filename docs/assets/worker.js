@@ -2,7 +2,7 @@
  * Fetches real Binance Spot candles for the permitted coins, keeps them in IndexedDB on this device
  * (so history accumulates visit after visit), runs the V26 engine exactly like the Telegram bot,
  * and replays the bot's decisions to measure real outcomes. Nothing here is simulated. */
-importScripts('engine.js?v=9');
+importScripts('engine.js?v=10');
 const H = self.HSI;
 const API = 'https://data-api.binance.vision/api/v3';
 const TF_MS = { '15m': 9e5, '30m': 18e5, '1h': 36e5, '2h': 72e5, '4h': 144e5, '1d': 864e5 };

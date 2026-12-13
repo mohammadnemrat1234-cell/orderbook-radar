@@ -129,7 +129,7 @@ function drawConst(t) {
   const dpr = Math.min(2, devicePixelRatio || 1), W = cvConst.clientWidth, H = cvConst.clientHeight;
   if (cvConst.width !== Math.round(W * dpr)) { cvConst.width = Math.round(W * dpr); cvConst.height = Math.round(H * dpr); }
   const g = cvConst.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
-  const cx = W / 2, cy = H / 2, R = Math.min(W * 0.5, H) * 0.47;
+  const cx = W / 2, cy = H / 2, R = Math.min(W, H) * 0.64;
   const a = t * 0.00009, tilt = 0.38, ca = Math.cos(a), sa = Math.sin(a), ct = Math.cos(tilt), st = Math.sin(tilt);
   const core = g.createRadialGradient(cx, cy, 0, cx, cy, R * 0.55); core.addColorStop(0, 'rgba(59,130,246,.22)'); core.addColorStop(1, 'rgba(59,130,246,0)');
   g.fillStyle = core; g.beginPath(); g.arc(cx, cy, R * 0.55, 0, 7); g.fill();

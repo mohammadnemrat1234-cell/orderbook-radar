@@ -451,7 +451,7 @@ HS.boot = async function () {
   if (Q.get('go')) { $('#tape').classList.add('hide'); goMode(); return; }
   const sp = Q.get('s'); if (sp) { S.focus = sp.toUpperCase(); S.userFocus = true; }
   // the scanner (V26 engine) runs in a worker so the page stays smooth
-  W = new Worker('assets/worker.js?v=9');
+  W = new Worker('assets/worker.js?v=10');
   W.onmessage = e => onWorker(e.data);
   W.onerror = e => HS.log('err', 'worker error: ' + (e.message || e));
   window.addEventListener('hashchange', route);
