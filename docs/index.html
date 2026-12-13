@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Suhaib Harmonic — إشارات الهارمونيك</title>
+<meta name="description" content="إشارات مؤشر صهيب للهارمونيك — نماذج استباقية ومناطق دخول على العملات المباحة.">
+<meta name="theme-color" content="#0A0F1E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#0A0F1E; --bg2:#0E1528; --card:rgba(255,255,255,.045); --line:rgba(255,255,255,.08);
+  --text:#E8ECF5; --muted:#8B95AD; --dim:#5B6580;
+  --blue:#3B82F6; --blue2:#60A5FA; --gold:#F5B942; --green:#22C55E; --rose:#F43F5E;
+  --mono:'JetBrains Mono',ui-monospace,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:var(--bg);color:var(--text);font-family:'IBM Plex Sans Arabic',system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+body{min-height:100vh;overflow-x:hidden}
+body::before{content:"";position:fixed;inset:-20% -20% auto -20%;height:70vh;z-index:-1;pointer-events:none;
+  background:radial-gradient(60% 60% at 70% 20%,rgba(59,130,246,.22),transparent 70%),radial-gradient(40% 50% at 15% 10%,rgba(245,185,66,.10),transparent 70%)}
+a{color:inherit;text-decoration:none}
+.wrap{max-width:560px;margin:0 auto;padding:18px 16px 40px}
+.num{font-family:var(--mono);direction:ltr;unicode-bidi:isolate;letter-spacing:-.01em}
+
+/* top bar */
+.top{display:flex;align-items:center;justify-content:space-between;margin-bottom:22px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:15px}
+.brand svg{width:34px;height:34px}
+.brand small{display:block;font-weight:500;color:var(--muted);font-size:11.5px;margin-top:1px}
+.chan{font-size:12.5px;color:var(--blue2);border:1px solid rgba(96,165,250,.3);padding:7px 12px;border-radius:999px;background:rgba(59,130,246,.08)}
+
+.card{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:18px;margin-bottom:14px;backdrop-filter:blur(8px)}
+.eyebrow{font-size:12px;color:var(--muted);font-weight:500;margin-bottom:10px;display:flex;align-items:center;gap:8px}
+
+/* hero signal */
+.pairRow{display:flex;align-items:flex-end;justify-content:space-between;gap:12px}
+.pair{font-family:var(--mono);font-weight:700;font-size:34px;direction:ltr;line-height:1}
+.pair span{color:var(--dim);font-size:20px}
+.badge{font-size:12px;font-weight:600;padding:6px 11px;border-radius:999px;white-space:nowrap}
+.b-p{background:rgba(96,165,250,.14);color:var(--blue2)}
+.b-a{background:rgba(245,185,66,.15);color:var(--gold)}
+.chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:16px}
+.chip{font-size:12.5px;padding:6px 11px;border-radius:10px;background:rgba(255,255,255,.05);border:1px solid var(--line);color:#C9D1E3}
+.strength{display:flex;align-items:center;gap:10px;margin-top:16px;font-size:13px;color:var(--muted)}
+.dots{display:flex;gap:5px;direction:ltr}
+.dots i{width:22px;height:7px;border-radius:4px;background:rgba(255,255,255,.09)}
+.dots i.on{background:linear-gradient(90deg,var(--blue),var(--blue2));box-shadow:0 0 10px rgba(59,130,246,.45)}
+
+/* live */
+.live{display:grid;grid-template-columns:1fr auto;align-items:center;gap:6px}
+.price{font-family:var(--mono);font-size:30px;font-weight:700;direction:ltr;text-align:right}
+.pulse{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 0 0 rgba(34,197,94,.6);animation:p 1.8s infinite}
+@keyframes p{70%{box-shadow:0 0 0 9px rgba(34,197,94,0)}100%{box-shadow:0 0 0 0 rgba(34,197,94,0)}}
+.state{font-size:13.5px;color:var(--muted);margin-top:4px}
+.state b{color:var(--text)}
+.meter{height:8px;border-radius:6px;background:rgba(255,255,255,.06);margin-top:14px;position:relative;overflow:hidden;direction:ltr}
+.meter span{position:absolute;inset:0 auto 0 0;border-radius:6px;background:linear-gradient(90deg,var(--gold),#FFD98A);transition:width .6s}
+
+/* chart */
+canvas{width:100%;height:300px;display:block}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);margin-top:10px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-left:5px;vertical-align:-1px}
+
+/* levels */
+.lv{display:flex;align-items:center;justify-content:space-between;padding:11px 2px;border-bottom:1px solid var(--line);font-size:14px}
+.lv:last-child{border-bottom:0}
+.lv .k{display:flex;align-items:center;gap:9px;color:#C9D1E3}
+.lv .k i{width:9px;height:9px;border-radius:3px}
+.lv .v{display:flex;gap:10px;align-items:baseline}
+.lv .pct{font-size:12px;color:var(--muted);min-width:58px;text-align:left}
+.lv.hit{opacity:.45}
+.lv.entry{background:rgba(245,185,66,.06);margin:0 -10px;padding:11px 12px;border-radius:12px;border-bottom:0}
+
+/* times */
+.times{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}
+.t{background:rgba(255,255,255,.035);border:1px solid var(--line);border-radius:16px;padding:12px 8px;text-align:center}
+.t .f{font-size:20px}
+.t .c{font-size:12px;color:var(--muted);margin:4px 0 2px}
+.t .h{font-family:var(--mono);font-size:19px;font-weight:700}
+
+/* app buttons */
+.apps{display:grid;gap:9px}
+.app{display:flex;align-items:center;gap:12px;padding:14px;border-radius:16px;border:1px solid var(--line);background:rgba(255,255,255,.04);font-weight:600;font-size:15px;transition:transform .15s,background .15s}
+.app:active{transform:scale(.98)}
+.app .ic{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-size:19px;flex:none}
+.app small{display:block;font-weight:400;color:var(--muted);font-size:12px;margin-top:1px}
+.app .ar{margin-inline-start:auto;color:var(--dim);font-size:18px}
+.primary{background:linear-gradient(135deg,#2563EB,#3B82F6);border:0;color:#fff;justify-content:center;font-size:16px;padding:16px;box-shadow:0 10px 30px -10px rgba(59,130,246,.7)}
+
+.halal{text-align:center;font-size:14px;color:#C9D1E3;margin-top:6px}
+.foot{text-align:center;font-size:11.5px;color:var(--dim);margin-top:18px;line-height:1.8}
+
+/* home */
+.hero{text-align:center;padding:26px 6px 8px}
+.hero svg{width:100%;max-width:420px;height:auto;margin:0 auto 18px;display:block}
+.hero h1{font-size:30px;line-height:1.35;font-weight:700}
+.hero h1 em{font-style:normal;background:linear-gradient(90deg,var(--blue2),var(--gold));-webkit-background-clip:text;background-clip:text;color:transparent}
+.hero p{color:var(--muted);font-size:15px;line-height:1.9;margin:12px auto 22px;max-width:420px}
+.draw{stroke-dasharray:1400;stroke-dashoffset:1400;animation:d 2.6s ease forwards .2s}
+@keyframes d{to{stroke-dashoffset:0}}
+.fade{opacity:0;animation:f .6s ease forwards}
+@keyframes f{to{opacity:1}}
+.feat{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin-top:8px}
+.feat div{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 8px;text-align:center}
+.feat b{display:block;direction:ltr;unicode-bidi:isolate;font-family:var(--mono);font-size:18px;color:var(--blue2)}
+.feat span{font-size:12px;color:var(--muted)}
+.steps .s{display:flex;gap:12px;padding:10px 0;font-size:14px;line-height:1.7;color:#C9D1E3}
+.steps .s b{flex:none;width:26px;height:26px;border-radius:8px;background:rgba(59,130,246,.15);color:var(--blue2);display:grid;place-items:center;font-family:var(--mono);font-size:13px}
+.hide{display:none!important}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="top">
+    <a class="brand" href="./">
+      <svg viewBox="0 0 40 40" fill="none"><rect width="40" height="40" rx="12" fill="url(#lg)"/><path d="M8 27 L15 12 L21 22 L26 15 L32 28" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="32" cy="28" r="2.6" fill="#F5B942"/><defs><linearGradient id="lg" x1="0" y1="0" x2="40" y2="40"><stop stop-color="#2563EB"/><stop offset="1" stop-color="#1E3A8A"/></linearGradient></defs></svg>
+      <div>Suhaib Harmonic<small>Strategy Indicator</small></div>
+    </a>
+    <a class="chan" id="chanTop" href="https://t.me/Suhaib_HSI_Signals_bot">القناة ↗</a>
+  </div>
+
+  <!-- ============ HOME ============ -->
+  <section id="home" class="hide">
+    <div class="hero">
+      <svg viewBox="0 0 420 190" fill="none">
+        <path d="M10 170 H410" stroke="rgba(255,255,255,.06)"/>
+        <path d="M20 150 L120 30 L200 112 L280 52 L390 162" stroke="url(#hg)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" class="draw"/>
+        <path d="M20 150 L200 112 L390 162 M120 30 L280 52" stroke="rgba(255,255,255,.12)" stroke-dasharray="4 6" class="fade" style="animation-delay:2.2s"/>
+        <rect x="320" y="150" width="90" height="26" rx="6" fill="rgba(245,185,66,.16)" stroke="rgba(245,185,66,.5)" class="fade" style="animation-delay:2.6s"/>
+        <text x="365" y="167" text-anchor="middle" fill="#F5B942" font-family="JetBrains Mono" font-size="11" class="fade" style="animation-delay:2.7s">PRZ</text>
+        <g font-family="JetBrains Mono" font-size="12" fill="#8B95AD" class="fade" style="animation-delay:1.6s">
+          <text x="20" y="168" text-anchor="middle">X</text><text x="120" y="22" text-anchor="middle">A</text>
+          <text x="200" y="130" text-anchor="middle">B</text><text x="280" y="44" text-anchor="middle">C</text><text x="390" y="150" text-anchor="middle">D</text>
+        </g>
+        <defs><linearGradient id="hg" x1="0" x2="1"><stop stop-color="#60A5FA"/><stop offset="1" stop-color="#F5B942"/></linearGradient></defs>
+      </svg>
+      <h1>نماذج الهارمونيك<br><em>قبل أن تكتمل</em></h1>
+      <p>مؤشر صهيب يرصد النماذج الاستباقية على العملات المباحة، ويحدد منطقة الدخول والأهداف ووقف الخسارة — وتصلك الإشارة على تيليجرام لحظة صدورها.</p>
+      <a class="app primary" id="chanBtn" href="https://t.me/Suhaib_HSI_Signals_bot">انضم إلى القناة</a>
+    </div>
+    <div class="feat">
+      <div><b>4+</b><span>قوة النموذج</span></div>
+      <div><b>1.5:1</b><span>أقل عائد/مخاطرة</span></div>
+      <div><b>1–4%</b><span>وقف الخسارة</span></div>
+    </div>
+    <div class="card steps" style="margin-top:14px">
+      <div class="eyebrow">كيف تعمل الإشارات</div>
+      <div class="s"><b>1</b><div><strong>نموذج استباقي</strong> — يظهر عند إغلاق الشمعة مع منطقة PRZ والأهداف.</div></div>
+      <div class="s"><b>2</b><div><strong>تنبيه APEX</strong> — حين يقترب السعر لمسافة 1% فوق الدخول الأول، ويتكرر إن ارتد للهدف الأول ثم عاد.</div></div>
+      <div class="s"><b>3</b><div>يتوقف التنبيه عند تنفيذ الدخول الأول أو وصول السعر للهدف الرابع.</div></div>
+    </div>
+    <div class="halal">☪️ العملات من القائمة المباحة فقط ✅</div>
+  </section>
+
+  <!-- ============ GO (open app) ============ -->
+  <section id="go" class="hide">
+    <div class="card" style="text-align:center;padding:34px 18px">
+      <div style="font-size:40px;margin-bottom:10px">📊</div>
+      <div style="font-size:18px;font-weight:700;margin-bottom:6px" id="goTitle">جارٍ فتح TradingView…</div>
+      <div style="color:var(--muted);font-size:14px;margin-bottom:20px" id="goSub"></div>
+      <a class="app primary" id="goBtn" href="#">افتح في التطبيق</a>
+      <a class="app" id="goWeb" href="#" style="justify-content:center;margin-top:9px;font-weight:500">فتح في المتصفح بدلاً من ذلك</a>
+    </div>
+  </section>
+
+  <!-- ============ SIGNAL ============ -->
+  <section id="sig" class="hide">
+    <div class="card">
+      <div class="pairRow">
+        <div class="pair" id="pair">—</div>
+        <span class="badge" id="mode">نموذج استباقي</span>
+      </div>
+      <div class="chips" id="chips"></div>
+      <div class="strength">القوة <div class="dots" id="dots"></div> <span class="num" id="stTxt"></span></div>
+    </div>
+
+    <div class="card">
+      <div class="eyebrow"><span class="pulse"></span>السعر الآن</div>
+      <div class="live"><div class="state" id="state">جارٍ التحميل…</div><div class="price" id="price">—</div></div>
+      <div class="meter" title="المسافة إلى الدخول الأول"><span id="meter" style="width:0"></span></div>
+    </div>
+
+    <div class="card" style="padding:14px 10px 12px">
+      <canvas id="cv"></canvas>
+      <div class="legend">
+        <span><i style="background:rgba(245,185,66,.55)"></i>منطقة الدخول</span>
+        <span><i style="background:var(--green)"></i>الأهداف</span>
+        <span><i style="background:var(--rose)"></i>وقف الخسارة</span>
+        <span><i style="background:var(--blue2)"></i>شمعة الإشارة</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="eyebrow">المستويات</div>
+      <div id="levels"></div>
+    </div>
+
+    <div class="card">
+      <div class="eyebrow">🕐 وقت صدور الإشارة <span class="num" id="date" style="margin-inline-start:auto"></span></div>
+      <div class="times">
+        <div class="t"><div class="f">🇯🇴</div><div class="c">الأردن</div><div class="h" id="tJO">—</div></div>
+        <div class="t"><div class="f">🇪🇬</div><div class="c">مصر</div><div class="h" id="tEG">—</div></div>
+        <div class="t"><div class="f">🇮🇶</div><div class="c">العراق</div><div class="h" id="tIQ">—</div></div>
+      </div>
+    </div>
+
+    <div class="apps">
+      <a class="app" id="aTV" href="#"><span class="ic" style="background:#131722">📊</span><div>TradingView<small>الشارت على نفس الفريم</small></div><span class="ar">‹</span></a>
+      <a class="app" id="aBN" href="#"><span class="ic" style="background:#2B2412">🟡</span><div>Binance<small>صفحة التداول الفوري</small></div><span class="ar">‹</span></a>
+      <a class="app" id="aTF" href="#"><span class="ic" style="background:#0F2A22">📈</span><div>The Free Chart<small>نفس تخطيط صهيب</small></div><span class="ar">‹</span></a>
+    </div>
+    <div class="halal" style="margin-top:16px">☪️ الحكم الشرعي: مباح ✅</div>
+  </section>
+
+  <div class="foot">تنبيهات آلية من مؤشر Suhaib Harmonic Strategy — ليست توصية مالية.<br>القرار وإدارة المخاطرة مسؤوليتك.</div>
+</div>
+
+<script>
+(() => {
+const Q = new URLSearchParams(location.search);
+const CHANNEL = 'https://t.me/Suhaib_HSI_Signals_bot';
+const LAYOUT = 'l_73991f5a-8616-4896-a6bf-72edab07eeeb';
+const API = 'https://data-api.binance.vision/api/v3';
+const TVI = {'1m':'1','3m':'3','5m':'5','15m':'15','30m':'30','1h':'60','2h':'120','4h':'240','6h':'360','8h':'480','12h':'720','1d':'D'};
+const ua = navigator.userAgent;
+const isAndroid = /Android/i.test(ua);
+const isIOS = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const $ = id => document.getElementById(id);
+const show = id => $(id).classList.remove('hide');
+
+const sym = (Q.get('s') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const tf = TVI[Q.get('tf')] ? Q.get('tf') : '1h';
+const base = sym.endsWith('USDT') ? sym.slice(0, -4) : sym;
+
+/* ---- app links ---- */
+function intent(url, pkg) {
+  const u = new URL(url);
+  return `intent://${u.host}${u.pathname}${u.search}#Intent;scheme=https;package=${pkg};S.browser_fallback_url=${encodeURIComponent(url)};end`;
+}
+function tvLinks() {
+  const web = `https://www.tradingview.com/chart/?symbol=BINANCE:${sym}&interval=${TVI[tf]}`;
+  if (isAndroid) return { app: intent(web, 'com.tradingview.tradingviewapp'), web };
+  if (isIOS) return { app: `https://www.tradingview.com/symbols/BINANCE-${sym}/`, web };   // iOS app opens symbol pages
+  return { app: web, web };
+}
+function bnLinks() {
+  const web = `https://app.binance.com/en/trade/${base}_USDT?type=spot`;
+  return { app: isAndroid ? intent(web, 'com.binance.dev') : web, web };
+}
+function tfLinks() {
+  const web = `https://thefreechart.com/chart?symbol=BINANCE:${sym}&layout=${LAYOUT}`;
+  return { app: web, web };
+}
+
+/* ---- GO mode: open an app straight from a Telegram button ---- */
+if (Q.get('go') && sym) {
+  show('go');
+  const L = { tv: tvLinks, bn: bnLinks, tf: tfLinks }[Q.get('go')] || tvLinks;
+  const name = { tv: 'TradingView', bn: 'Binance', tf: 'The Free Chart' }[Q.get('go')] || 'TradingView';
+  const l = L();
+  $('goTitle').textContent = `جارٍ فتح ${name}…`;
+  $('goSub').innerHTML = `<span class="num">${base}/USDT · ${tf}</span>`;
+  $('goBtn').href = l.app; $('goWeb').href = l.web;
+  if (isAndroid || isIOS) setTimeout(() => { location.href = l.app; }, 60);
+  return;
+}
+
+/* ---- HOME ---- */
+if (!sym || !Q.get('e1')) { show('home'); return; }
+
+/* ---- SIGNAL ---- */
+show('sig');
+const num = v => parseFloat(v);
+const e1 = num(Q.get('e1')), e2 = num(Q.get('e2')), sl = num(Q.get('sl'));
+const T = (Q.get('t') || '').split(',').map(num).filter(isFinite);
+const dec = Math.max(...[Q.get('e1'), Q.get('e2'), Q.get('sl'), ...(Q.get('t') || '').split(',')].map(s => ((s || '').split('.')[1] || '').length), 2);
+const fmt = v => Number(v).toFixed(dec);
+const pct = (a, b) => ((a / b - 1) * 100);
+const sgn = v => (v > 0 ? '+' : '') + v.toFixed(2) + '%';
+const apex = Q.get('m') === 'a';
+const st = Math.max(0, Math.min(6, parseInt(Q.get('st') || '0', 10)));
+const ts = parseInt(Q.get('ts') || '0', 10) * 1000;
+
+document.title = `${base}/USDT — ${Q.get('n') || 'Harmonic'} | Suhaib Harmonic`;
+$('pair').innerHTML = `${base}<span>/USDT</span>`;
+$('mode').textContent = apex ? 'APEX — اقترب من الدخول' : 'نموذج استباقي';
+$('mode').className = 'badge ' + (apex ? 'b-a' : 'b-p');
+const chips = [Q.get('n') || 'Harmonic', `الفريم ${tf}`, Q.get('d') === 'B' ? 'هابط 🔴' : 'صاعد 🟢'];
+$('chips').innerHTML = chips.map(c => `<span class="chip">${c}</span>`).join('');
+$('dots').innerHTML = Array.from({ length: 6 }, (_, i) => `<i class="${i < st ? 'on' : ''}"></i>`).join('');
+$('stTxt').textContent = `${st}/6`;
+
+/* times */
+if (ts) {
+  const f = (tz, o) => new Intl.DateTimeFormat('en-GB', { timeZone: tz, ...o }).format(new Date(ts));
+  $('tJO').textContent = f('Asia/Amman', { hour: '2-digit', minute: '2-digit', hour12: false });
+  $('tEG').textContent = f('Africa/Cairo', { hour: '2-digit', minute: '2-digit', hour12: false });
+  $('tIQ').textContent = f('Asia/Baghdad', { hour: '2-digit', minute: '2-digit', hour12: false });
+  $('date').textContent = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Amman' }).format(new Date(ts));
+}
+
+/* app buttons */
+const tv = tvLinks(), bn = bnLinks(), tfc = tfLinks();
+$('aTV').href = tv.app; $('aBN').href = bn.app; $('aTF').href = tfc.app;
+if (!isAndroid && !isIOS) for (const id of ['aTV', 'aBN', 'aTF']) $(id).target = '_blank';
+
+/* levels list */
+let livePrice = null;
+function renderLevels() {
+  const avg = (e1 + e2) / 2;
+  const rows = [];
+  T.slice().reverse().forEach((t, i) => {
+    const k = T.length - i;
+    rows.push({ k: `T${k}`, v: t, p: sgn(pct(t, e1)), c: 'var(--green)', hit: livePrice != null && livePrice >= t && k <= 4 && false });
+  });
+  rows.push({ k: 'ENTRY 1', v: e1, p: '', c: 'var(--gold)', entry: true });
+  rows.push({ k: 'ENTRY 2', v: e2, p: sgn(pct(e2, e1)), c: 'var(--gold)', entry: true });
+  rows.push({ k: 'SL', v: sl, p: sgn(pct(sl, avg)), c: 'var(--rose)' });
+  $('levels').innerHTML = rows.map(r =>
+    `<div class="lv ${r.entry ? 'entry' : ''}"><span class="k"><i style="background:${r.c}"></i>${r.k}</span>
+     <span class="v"><span class="pct num">${r.p}</span><span class="num">${fmt(r.v)}</span></span></div>`).join('');
+}
+renderLevels();
+
+/* live price */
+function renderState() {
+  if (livePrice == null) return;
+  $('price').textContent = fmt(livePrice);
+  const d = pct(livePrice, e1);
+  let s;
+  if (livePrice <= sl) s = 'السعر <b>تحت وقف الخسارة</b>';
+  else if (livePrice <= e2) s = 'السعر <b>تحت الدخول الثاني</b>';
+  else if (livePrice <= e1) s = 'السعر <b>داخل منطقة الدخول</b>';
+  else if (T[3] && livePrice >= T[3]) s = `السعر <b>فوق الهدف الرابع</b>`;
+  else s = `فوق الدخول الأول بـ <b class="num">${d.toFixed(2)}%</b>`;
+  $('state').innerHTML = s;
+  const top = T[0] || e1 * 1.05;     // meter: from T1 (0%) down to ENTRY 1 (100%)
+  const w = Math.max(0, Math.min(100, (top - livePrice) / (top - e1) * 100));
+  $('meter').style.width = w + '%';
+}
+async function poll() {
+  try {
+    const r = await fetch(`${API}/ticker/price?symbol=${sym}`); const j = await r.json();
+    livePrice = parseFloat(j.price); renderState(); draw();
+  } catch (e) {}
+}
+
+/* chart */
+let K = [];
+const cv = $('cv'), ctx = cv.getContext('2d');
+function draw() {
+  if (!K.length) return;
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+  ctx.direction = 'ltr'; ctx.textAlign = 'left';
+  const padR = 64, padT = 10, padB = 12, cw = W - padR;
+  let lo = Math.min(sl, ...K.map(k => k.l)), hi = Math.max(...K.map(k => k.h), T[3] || e1);
+  if (T.length) hi = Math.max(hi, Math.min(T[T.length - 1], hi + (hi - lo) * .35));
+  const pad = (hi - lo) * .04; lo -= pad; hi += pad;
+  const y = v => padT + (hi - v) / (hi - lo) * (H - padT - padB);
+  const step = cw / K.length, bw = Math.max(1.5, step * .62);
+  // entry zone
+  ctx.fillStyle = 'rgba(245,185,66,.13)'; ctx.fillRect(0, y(e1), cw, y(e2) - y(e1));
+  ctx.strokeStyle = 'rgba(245,185,66,.55)'; ctx.lineWidth = 1; ctx.setLineDash([]);
+  [e1, e2].forEach(v => { ctx.beginPath(); ctx.moveTo(0, y(v)); ctx.lineTo(cw, y(v)); ctx.stroke(); });
+  // targets
+  ctx.setLineDash([3, 4]);
+  T.forEach((t, i) => { if (t > hi) return; ctx.strokeStyle = `rgba(34,197,94,${i < 4 ? .55 : .28})`; ctx.beginPath(); ctx.moveTo(0, y(t)); ctx.lineTo(cw, y(t)); ctx.stroke(); });
+  // stop
+  ctx.strokeStyle = 'rgba(244,63,94,.75)'; ctx.beginPath(); ctx.moveTo(0, y(sl)); ctx.lineTo(cw, y(sl)); ctx.stroke(); ctx.setLineDash([]);
+  // signal candle marker
+  const si = K.findIndex(k => k.t + TFMS(tf) === ts);
+  if (si >= 0) { const x = si * step + step / 2; ctx.fillStyle = 'rgba(96,165,250,.10)'; ctx.fillRect(x - step / 2, 0, step, H); }
+  // candles
+  K.forEach((k, i) => {
+    const x = i * step + step / 2, up = k.c >= k.o;
+    ctx.strokeStyle = ctx.fillStyle = up ? '#22C55E' : '#F43F5E';
+    ctx.beginPath(); ctx.moveTo(x, y(k.h)); ctx.lineTo(x, y(k.l)); ctx.stroke();
+    const top = y(Math.max(k.o, k.c)), h = Math.max(1, Math.abs(y(k.o) - y(k.c)));
+    ctx.fillRect(x - bw / 2, top, bw, h);
+  });
+  // labels on the right
+  ctx.font = '600 10.5px JetBrains Mono'; ctx.textBaseline = 'middle';
+  const lab = (v, t, c) => { if (v < lo || v > hi) return; ctx.fillStyle = c; ctx.fillText(t, cw + 6, y(v)); };
+  T.forEach((t, i) => lab(t, 'T' + (i + 1), i < 4 ? '#4ADE80' : 'rgba(74,222,128,.55)'));
+  lab(e1, 'E1', '#F5B942'); lab(e2, 'E2', '#F5B942'); lab(sl, 'SL', '#FB7185');
+  // live price tag
+  const p = livePrice ?? K[K.length - 1].c;
+  ctx.fillStyle = '#3B82F6'; const py = y(p);
+  ctx.beginPath(); ctx.roundRect ? ctx.roundRect(cw + 2, py - 9, padR - 4, 18, 5) : ctx.rect(cw + 2, py - 9, padR - 4, 18); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.fillText(fmt(p).slice(0, 9), cw + 6, py);
+  ctx.strokeStyle = 'rgba(59,130,246,.6)'; ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(cw, py); ctx.stroke(); ctx.setLineDash([]);
+}
+function TFMS(t) { const n = parseInt(t, 10); return n * ({ m: 6e4, h: 36e5, d: 864e5 }[t.slice(-1)]); }
+async function loadKlines() {
+  try {
+    const r = await fetch(`${API}/klines?symbol=${sym}&interval=${tf}&limit=90`); const j = await r.json();
+    K = j.map(a => ({ t: a[0], o: +a[1], h: +a[2], l: +a[3], c: +a[4] }));
+    if (livePrice == null) livePrice = K[K.length - 1].c;
+    renderState(); draw();
+  } catch (e) { $('state').textContent = 'تعذّر تحميل السعر الآن'; }
+}
+loadKlines(); poll();
+setInterval(poll, 5000); setInterval(loadKlines, 60000);
+addEventListener('resize', draw);
+})();
+</script>
+</body>
+</html>
