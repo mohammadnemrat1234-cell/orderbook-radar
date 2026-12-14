@@ -1333,6 +1333,8 @@ def apex_step(tr, minutes, price, now_ms):
     (the newest one may still be forming). Returns 'send' when an APEX must go out now."""
     if tr['state'] == 'done': return None
     if tr['state'] == 'intrade': return trade_events(tr, minutes, price)
+    if tr.get('name') == 'Lightning Bolt' and 'bolt' not in tr:
+        tr['state'] = 'done'; tr['reason'] = 'old Lightning Bolt tracking without time window (retired)'; return None
     e1 = tr['e1']; t_stop = tr['targets'][APEX_STOP_TARGET - 1]
     near = e1 * (1 + APEX_NEAR_PCT / 100)
     seen = [m for m in minutes if m[0] + 60_000 > tr['formed_close_ms']]      # only after the signal candle closed
