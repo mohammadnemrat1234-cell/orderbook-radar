@@ -1355,11 +1355,8 @@ def trade_events(tr, minutes, price):
     for st, hi, lo in minutes:
         if st < tr['e1_min']: continue
         if not tr['e2_hit'] and lo <= tr['e2']: tr['e2_hit'] = True; ev.append(('e2', None))
-        tfm = TF_MS.get(tr['tf'], 3_600_000)               # stop = CLOSE of a signal-timeframe candle below SL
-        cl = tr.get('_closes', {}).get(st)
-        if cl is not None and (st + 60_000) % tfm == 0 and st + 60_000 > tr['e1_min'] + 60_000 and cl <= tr['sl']:
-            tr['sl_close'] = cl
-            ev.append(('sl', None)); tr['state'] = 'done'; tr['reason'] = 'stop loss (candle close)'; return 'events'
+        if lo <= tr['sl']:
+            ev.append(('sl', None)); tr['state'] = 'done'; tr['reason'] = 'stop loss'; return 'events'
         if st > tr['e1_min']:                        # targets only after the entry minute
             while tr['best_tp'] < 7 and hi >= tr['targets'][tr['best_tp']]:
                 tr['best_tp'] += 1; ev.append(('tp', tr['best_tp']))
@@ -1375,9 +1372,7 @@ def event_text(tr, kind, k):
         T = tr['targets'][k - 1]
         return (f'🎯 تحقق الهدف {k}: {clean_price(T, tick)} (+{(T / E1 - 1) * 100:.2f}% من الدخول 1'
                 + (f'، +{(T / avg - 1) * 100:.2f}% من المتوسط' if tr.get('e2_hit') else '') + f')\n{head}')
-    cl = tr.get('sl_close', tr['sl'])
-    return (f'🛑 ضرب الستوب بإغلاق شمعة {tr["tf"]} عند {clean_price(cl, tick)} — الستوب {clean_price(tr["sl"], tick)} '
-            f'({(cl / avg - 1) * 100:.2f}%)\n{head}')
+    return f'🛑 ضرب الستوب {clean_price(tr["sl"], tick)} ({(tr["sl"] / avg - 1) * 100:.2f}%)\n{head}'
 
 def monitor_once(state):
     with LOCK:
@@ -1395,9 +1390,7 @@ def monitor_once(state):
                 now_ms = int(time.time() * 1000)
                 minutes = [(int(d[0]), float(d[2]), float(d[3])) for d in data]
                 price = float(data[-1][4])
-                tr['_closes'] = {int(d[0]): float(d[4]) for d in data if int(d[0]) + 60_000 <= now_ms}
                 act = apex_step(tr, minutes, price, now_ms)
-                tr.pop('_closes', None)
                 tr['last_min'] = minutes[-1][0]          # re-read the forming minute next time
                 if act == 'cancel':
                     mid = tg_send(f'❌ أُلغيت الصفقة — {tr["sym"]} | {tr["tf"]} | {tr["name"]}\n'
