@@ -510,7 +510,7 @@ function renderTape() {
   const syms = S.coins.filter(s => S.px[s] != null).sort((a, b) => (S.qv[b] || 0) - (S.qv[a] || 0)).slice(0, 60);
   if (!syms.length) return;
   if (!tapeBuilt || tr.childElementCount !== syms.length * 2) {
-    tr.innerHTML = syms.concat(syms).map(s => `<span class="it" data-s="${s}"><b>${base(s)}</b><span class="p num"></span><span class="c num"></span></span>`).join('');
+    tr.innerHTML = syms.concat(syms).map(s => `<span class="it coin" data-s="${s}" data-coin="${s}"><b>${base(s)}</b><span class="p num"></span><span class="c num"></span></span>`).join('');
     tapeBuilt = true;
   }
   const now = performance.now();
@@ -540,6 +540,20 @@ function route() {
   window.scrollTo(0, 0);
 }
 HS.go = h => { location.hash = h; };
+// any coin name anywhere → its chart: the signal page when it has a live pattern, otherwise the terminal chart
+HS.openCoin = function (sym, e1) {
+  if (!sym) return;
+  const sc = S.scans.get(sym), recs = sc && sc.recs ? sc.recs : [];
+  const rec = (e1 != null && recs.find(r => String(r.e1) === String(e1))) || recs.filter(r => r.qualified)[0] || recs.slice().sort((a, b) => b.strength - a.strength)[0];
+  if (rec) return HS.go(`#/signal/${sym}/${rec.e1}`);
+  HS.setFocus(sym, null);
+  if (S.viewName !== 'terminal') HS.go('#/terminal');
+  setTimeout(() => { const c = document.getElementById('cvChart'); const p = c && c.closest('.panel'); if (p) p.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 350);
+};
+document.addEventListener('click', e => {
+  const el = e.target.closest && e.target.closest('[data-coin]'); if (!el) return;
+  e.preventDefault(); e.stopPropagation(); HS.openCoin(el.dataset.coin, el.dataset.e1);
+}, true);
 
 /* ---------- ?go=tv|bn|tf : open an app straight from a Telegram button ---------- */
 function goMode() {

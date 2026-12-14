@@ -280,3 +280,26 @@ body.chfull{overflow:hidden}
 body.chfull{overflow:hidden}
 
 .lwax{position:absolute;right:0;top:0;bottom:26px;width:60px;z-index:3;touch-action:none;cursor:ns-resize}
+
+.coin{cursor:pointer;text-decoration:underline dotted rgba(96,165,250,.6);text-underline-offset:3px}
+.tape .it.coin{text-decoration:none}
+
+/* ---------- light page theme ---------- */
+body.light{--bg:#f4f6fb;--bg2:#ffffff;--panel:rgba(255,255,255,.92);--panel2:#ffffff;--line:rgba(30,40,70,.12);--line2:rgba(30,40,70,.2);
+  --text:#121826;--muted:#4b5568;--dim:#7a8396;--green2:#15803d;--red2:#be123c;--gold:#b7791f;--cyan:#0e7490;--blue2:#1d4ed8}
+body.light,html:has(body.light){background:var(--bg)}
+body.light::before{background:var(--bg)} body.light::after{opacity:.6}
+body.light .topbar{background:rgba(255,255,255,.85)}
+body.light .tabs{background:rgba(255,255,255,.95)}
+body.light .tape{background:rgba(255,255,255,.7)}
+body.light .nav,body.light .pipe-foot div,body.light .minis div,body.light .pill,body.light .verify.miss,body.light .times .t,body.light .prog,
+body.light .settings select,body.light .settings .inp input,body.light .settings .tok{background:rgba(20,30,60,.05)}
+body.light .sdots i,body.light .scard .meter,body.light .bar2,body.light .settings .sw span{background:rgba(20,30,60,.12)}
+body.light .tbl tr:hover td{background:rgba(20,30,60,.04)}
+body.light .tabs a.on{color:#1d4ed8}
+.thbtn{width:36px;height:36px;border-radius:10px;border:1px solid var(--line2);font-size:17px;display:flex;align-items:center;justify-content:center;flex:none}
+/* light chart */
+.lwwrap.lwlight .lwbar button{background:#fff;color:#1e293b;border-color:rgba(30,40,70,.2)}
+.lwwrap.lwlight .lwbar button.on{background:#1d4ed8;color:#fff}
+.lwwrap.lwlight .lwleg{color:#64748b}.lwwrap.lwlight .lwleg b{color:#0f172a}
+.lwwrap.lwlight.full{background:#fff}

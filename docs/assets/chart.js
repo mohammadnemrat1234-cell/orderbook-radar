@@ -33,10 +33,10 @@ function make(cv) {
   const ov = document.createElement('canvas'); ov.className = 'lwov'; area.appendChild(ov);
   const ax = document.createElement('div'); ax.className = 'lwax'; area.appendChild(ax);
   const leg = document.createElement('div'); leg.className = 'lwleg'; wrap.insertBefore(leg, area);
-  bar.innerHTML = '<button data-a="pat">ABCD</button><button data-a="ruler">📏</button><button data-a="reset">⟲</button><button data-a="full">⛶</button>';
+  bar.innerHTML = '<button data-a="pat">ABCD</button><button data-a="ruler">📏</button><button data-a="reset">⟲</button><button data-a="full">⛶</button><button data-a="theme">☀️</button>';
   wrap.insertBefore(bar, area);
   const C = { cv, wrap, host, ov, ax, leg, bar, sym: null, key: '', lvKey: '', lines: [], fitted: false, A: [],
-    showP: ls.get('hs_pat') === '1', ruler: false, R: null, full: false, sig: '' };
+    showP: ls.get('hs_pat') === '1', light: ls.get('hs_chart') === 'light', ruler: false, R: null, full: false, sig: '' };
   const chart = LW.createChart(host, {
     autoSize: true,
     layout: { background: { type: 'solid', color: 'transparent' }, textColor: '#8b95b0', fontFamily: 'JetBrains Mono, monospace', fontSize: 10, attributionLogo: true },
@@ -62,12 +62,13 @@ function make(cv) {
     if (a === 'pat') { C.showP = !C.showP; ls.set('hs_pat', C.showP ? '1' : '0'); }
     else if (a === 'ruler') setRuler(C, !C.ruler);
     else if (a === 'reset') resetView(C);
+    else if (a === 'theme') { C.light = !C.light; ls.set('hs_chart', C.light ? 'light' : 'dark'); theme(C); }
     else setFull(C, !C.full);
     btns(C); C.sig = '';
   };
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && C.full) setFull(C, false); });
   document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && C.full && C.fsApi) { C.fsApi = false; setFull(C, false); } });
-  rulerInput(C); axisInput(C); btns(C);
+  rulerInput(C); axisInput(C); btns(C); theme(C);
   ['pointerdown', 'wheel', 'touchstart'].forEach(ev => host.addEventListener(ev, () => { C.userMoved = true; }, { passive: true }));
   const loop = () => {
     if (!wrap.isConnected) { C.dead = true; try { chart.remove(); } catch (e) {} return; }
@@ -80,13 +81,24 @@ function make(cv) {
   requestAnimationFrame(loop);
   return C;
 }
+function theme(C) {
+  const L = C.light;
+  C.wrap.classList.toggle('lwlight', L);
+  C.chart.applyOptions({
+    layout: { background: { type: 'solid', color: L ? '#ffffff' : 'transparent' }, textColor: L ? '#475569' : '#8b95b0' },
+    grid: { vertLines: { color: L ? 'rgba(30,40,70,.07)' : 'rgba(130,150,200,.06)' }, horzLines: { color: L ? 'rgba(30,40,70,.07)' : 'rgba(130,150,200,.06)' } },
+    rightPriceScale: { borderColor: L ? 'rgba(30,40,70,.2)' : 'rgba(130,150,200,.18)' }, timeScale: { borderColor: L ? 'rgba(30,40,70,.2)' : 'rgba(130,150,200,.18)' },
+    crosshair: { vertLine: { color: L ? 'rgba(30,40,70,.45)' : 'rgba(200,210,235,.45)' }, horzLine: { color: L ? 'rgba(30,40,70,.45)' : 'rgba(200,210,235,.45)' } } });
+  C.s.applyOptions({ upColor: L ? '#089981' : '#22c55e', wickUpColor: L ? '#089981' : '#22c55e', downColor: L ? '#f23645' : '#f43f5e', wickDownColor: L ? '#f23645' : '#f43f5e' });
+  C.lvKey = ''; if (C.o) levels(C, C.o.levels, C.o.best || 0); C.sig = ''; btns(C);
+}
 function btns(C) {
   const q = a => C.bar.querySelector(`[data-a=${a}]`);
   q('pat').classList.toggle('on', C.showP); q('ruler').classList.toggle('on', C.ruler);
-  q('full').textContent = C.full ? '✕' : '⛶';
+  q('full').textContent = C.full ? '✕' : '⛶'; q('theme').textContent = C.light ? '🌙' : '☀️';
 }
 function setRuler(C, on) {
-  C.ruler = on; if (!on) C.R = null;
+  C.ruler = on; C.R = null; C.rs = 0; C.cur = null;
   C.ov.classList.toggle('act', on); C.wrap.classList.toggle('ruling', on);
   C.chart.applyOptions({ handleScroll: { horzTouchDrag: !on, pressedMouseMove: !on, vertTouchDrag: !on && C.full }, handleScale: { pinch: !on } });
 }
@@ -150,7 +162,8 @@ function levels(C, lv, best) {
   if (!lv) return;
   const avg = (lv.e1 + lv.e2) / 2, two = Math.abs(lv.e1 - lv.e2) / lv.e1 > 1e-6;
   C.labels = [];
-  const add = (price, color, style, w, title) => { C.labels.push({ price, color, title }); C.lines.push(C.s.createPriceLine({ price, color, lineStyle: style, lineWidth: w, axisLabelVisible: true, title: '' })); };
+  const dk = c => !C.light ? c : c.startsWith('rgba(74,222,128') ? (c.endsWith('.5)') ? 'rgba(22,163,74,.6)' : '#16a34a') : c === '#f5b942' ? '#d97706' : c === '#fb7185' ? '#e11d48' : c === '#c084fc' ? '#9333ea' : c;
+  const add = (price, color0, style, w, title) => { const color = dk(color0); C.labels.push({ price, color, title }); C.lines.push(C.s.createPriceLine({ price, color, lineStyle: style, lineWidth: w, axisLabelVisible: true, title: '' })); };
   lv.targets.forEach((t, i) => {
     const hit = i + 1 <= best;
     add(t, i < 4 ? 'rgba(74,222,128,.85)' : 'rgba(74,222,128,.5)', LW.LineStyle.Dashed, 1,
@@ -171,7 +184,7 @@ function overlay(C) {
   const W = ts.width(), H = C.host.clientHeight - ts.height();
   if (!W || H <= 0) return;
   const r = ts.getVisibleLogicalRange();
-  const sig = [W, H, r && r.from.toFixed(3), r && r.to.toFixed(3), s.priceToCoordinate(A.length ? A[A.length - 1].c : 1), lv && s.priceToCoordinate(lv.e1), C.showP, C.ruler, JSON.stringify(C.R), C.lvKey, A.length, C.full].join('|');
+  const sig = [W, H, r && r.from.toFixed(3), r && r.to.toFixed(3), s.priceToCoordinate(A.length ? A[A.length - 1].c : 1), lv && s.priceToCoordinate(lv.e1), C.showP, C.ruler, JSON.stringify(C.R), C.lvKey, A.length, C.full, C.light, C.rs, C.cur && C.cur.x, C.cur && C.cur.y].join('|');
   if (sig === C.sig) return; C.sig = sig;
   const cv = C.ov, dpr = Math.min(2, window.devicePixelRatio || 1);
   cv.style.width = W + 'px'; cv.style.height = H + 'px';
@@ -213,13 +226,19 @@ function overlay(C) {
     for (const l of L) l.ty = l.y < 12 ? l.y + 12 : l.y - 4;
     for (let i = 1; i < L.length; i++) if (L[i].ty - L[i - 1].ty < 12) L[i].ty = L[i - 1].ty + 12;
     g.font = '600 10px JetBrains Mono, monospace'; g.textAlign = 'right'; g.lineJoin = 'round';
-    for (const l of L) { g.lineWidth = 3; g.strokeStyle = 'rgba(6,10,20,.85)'; g.strokeText(l.t, W - 4, l.ty); g.fillStyle = l.c; g.fillText(l.t, W - 4, l.ty); }
+    for (const l of L) { g.lineWidth = 3; g.strokeStyle = C.light ? 'rgba(255,255,255,.9)' : 'rgba(6,10,20,.85)'; g.strokeText(l.t, W - 4, l.ty); g.fillStyle = l.c; g.fillText(l.t, W - 4, l.ty); }
     g.textAlign = 'left';
   }
   if (C.R) drawRuler(C, g, W, H, X, Y);
-  else if (C.ruler) {
-    g.fillStyle = 'rgba(59,130,246,.9)'; g.font = '600 12px system-ui'; g.textAlign = 'center';
-    g.fillText('📏 اضغط واسحب لقياس النسبة', W / 2, 22); g.textAlign = 'left';
+  if (C.ruler && C.cur) {
+    g.strokeStyle = 'rgba(59,130,246,.9)'; g.lineWidth = 1; g.setLineDash([4, 3]);
+    g.beginPath(); g.moveTo(C.cur.x, 0); g.lineTo(C.cur.x, H); g.moveTo(0, C.cur.y); g.lineTo(W, C.cur.y); g.stroke(); g.setLineDash([]);
+    g.fillStyle = '#3b82f6'; g.beginPath(); g.arc(C.cur.x, C.cur.y, 4, 0, 7); g.fill();
+  }
+  if (C.ruler && C.rs !== 2) {
+    const t = !C.rs ? '📏 حرّك إصبعك لمكان البداية ثم اضغط' : '📏 اسحب أو اضغط مكان النهاية';
+    g.font = '600 12px system-ui'; const tw = g.measureText(t).width + 16;
+    g.fillStyle = 'rgba(29,78,216,.92)'; g.fillRect(W / 2 - tw / 2, 6, tw, 22); g.fillStyle = '#fff'; g.textAlign = 'center'; g.fillText(t, W / 2, 21); g.textAlign = 'left';
   }
 }
 function drawRuler(C, g, W, H, X, Y) {
@@ -262,9 +281,21 @@ function rulerInput(C) {
   const at = e => { const r = ov.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
     const i = C.chart.timeScale().coordinateToLogical(x), p = C.s.coordinateToPrice(y); return i == null || p == null ? null : { i, p }; };
   let drag = false;
-  ov.addEventListener('pointerdown', e => { if (!C.ruler) return; const q = at(e); if (!q) return; e.preventDefault(); ov.setPointerCapture && ov.setPointerCapture(e.pointerId); C.R = { a: q, b: q }; drag = true; });
-  ov.addEventListener('pointermove', e => { if (!C.ruler || !drag) return; const q = at(e); if (q) C.R.b = q; });
-  const end = () => { drag = false; };
+  // rs: 0 = choose start (finger moves a cursor), 1 = choose end (measure follows the finger), 2 = done
+  let down = null;
+  const xy = e => { const r = ov.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  ov.addEventListener('pointerdown', e => { if (!C.ruler) return; e.preventDefault(); ov.setPointerCapture && ov.setPointerCapture(e.pointerId);
+    down = { x: e.clientX, y: e.clientY, moved: false };
+    if (C.rs === 2) { C.R = null; C.rs = 0; }
+    if (!C.rs) C.cur = xy(e); else { const q = at(e); if (q) C.R.b = q; } });
+  ov.addEventListener('pointermove', e => { if (!C.ruler) return;
+    if (e.pointerType === 'mouse' && !down) { if (!C.rs) C.cur = xy(e); else if (C.rs === 1) { const q = at(e); if (q) C.R.b = q; } return; }
+    if (!down) return; if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) down.moved = true;
+    if (!C.rs) C.cur = xy(e); else if (C.rs === 1) { const q = at(e); if (q) C.R.b = q; } });
+  const end = e => { if (!C.ruler || !down) return; const wasTap = !down.moved; down = null;
+    if (e.type === 'pointercancel') return;
+    if (!C.rs) { if (!wasTap && e.pointerType !== 'mouse') return; const q = at(e); if (q) { C.R = { a: q, b: q }; C.rs = 1; C.cur = null; } }
+    else if (C.rs === 1) { const q = at(e); if (q) C.R.b = q; C.rs = 2; } };
   ov.addEventListener('pointerup', end); ov.addEventListener('pointercancel', end);
 }
 })();

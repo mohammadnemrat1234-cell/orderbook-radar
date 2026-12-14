@@ -181,6 +181,7 @@ function bestRec(sym) {
 }
 
 /* ---------- focus chart ---------- */
+function scrollChart() { const p = cvChart && cvChart.closest('.panel'); if (p && window.innerWidth < 900) p.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
 function drawChartPanel(t) {
   if (t - lastChartDraw < 120) return; lastChartDraw = t;
   const sym = S.focus;
@@ -245,7 +246,7 @@ function slow() {
     return `<div class="brow ${r.sym === S.focus ? 'on' : ''}" data-s="${r.sym}" data-k="${r.e1}"><div><div class="sym">${base(r.sym)}<span class="sdots">${'<i class="on"></i>'.repeat(r.strength)}${'<i></i>'.repeat(6 - r.strength)}</span></div><div class="sub">${esc(r.name)} · E1 ${fp(r.e1, r.sym)}</div></div>
       <div class="dist ${d != null && d <= 1 ? 'gold' : ''}">${d != null ? pc(d) : '—'}</div><span class="st ${st.k}">${st.t}</span></div>`;
   }).join('') : `<div class="empty">${S.scans.size < S.coins.length ? 'scanning the market…<br><span class="dim">signals appear here the moment the engine qualifies them</span>' : 'No pattern passes all filters right now.<br><span class="dim">' + P.found + ' patterns found · filters: strength ≥4 · stop 1–4% · R:R ≥1.5</span>'}</div>`;
-  for (const el of root.querySelectorAll('.brow')) el.onclick = () => { const r = rows.find(x => x.sym === el.dataset.s && String(x.e1) === el.dataset.k); HS.setFocus(el.dataset.s, r); };
+  for (const el of root.querySelectorAll('.brow')) el.onclick = () => { const r = rows.find(x => x.sym === el.dataset.s && String(x.e1) === el.dataset.k); HS.setFocus(el.dataset.s, r); scrollChart(); };
   // log
   $('#log').innerHTML = S.logs.slice(0, 26).map(l => `<div class="ln"><span class="tm">${fmtT(l.t, HS.tz.jo, { second: '2-digit' })}</span> <span class="tag t-${l.tag}">${{ scan: 'SCAN', pass: 'PASS', rej: 'REJECT', ws: 'STREAM', sys: 'SYS', err: 'ERROR' }[l.tag] || l.tag}</span> ${esc(l.text)}</div>`).join('');
   // breadth
@@ -253,7 +254,7 @@ function slow() {
   const flat = known.length - ups - dns;
   $('#adbar').innerHTML = `<span style="width:${100 * ups / Math.max(1, known.length)}%;background:#22c55e"></span><span style="width:${100 * flat / Math.max(1, known.length)}%;background:#5a6480"></span><span style="width:${100 * dns / Math.max(1, known.length)}%;background:#f43f5e"></span>`;
   $('#heat').innerHTML = known.map(s => { const c = S.chg[s], k = Math.min(1, Math.abs(c) / 8); return `<i title="${base(s)} ${pc(c)}" data-s="${s}" style="background:${c >= 0 ? `rgba(34,197,94,${0.15 + 0.85 * k})` : `rgba(244,63,94,${0.15 + 0.85 * k})`};${s === S.focus ? 'outline:1.5px solid #22d3ee' : ''}"></i>`; }).join('');
-  for (const el of root.querySelectorAll('#heat i')) el.onclick = () => HS.setFocus(el.dataset.s, bestRec(el.dataset.s));
+  for (const el of root.querySelectorAll('#heat i')) el.onclick = () => { HS.setFocus(el.dataset.s, bestRec(el.dataset.s)); scrollChart(); };
   const avg = known.length ? known.reduce((a, s) => a + S.chg[s], 0) / known.length : 0;
   $('#brMinis').innerHTML = `<div>AVG 24H<b class="${avg >= 0 ? 'up' : 'dn'}">${pc(avg)}</b></div><div>TOP<b class="up">${known[0] ? base(known[0]) + ' ' + pc(S.chg[known[0]], 1) : '—'}</b></div><div>BOTTOM<b class="dn">${known.length ? base(known[known.length - 1]) + ' ' + pc(S.chg[known[known.length - 1]], 1) : '—'}</b></div>`;
   // proof
