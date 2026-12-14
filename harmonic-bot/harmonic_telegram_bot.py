@@ -827,7 +827,7 @@ def main():
 #      hours (marked as missed) so nothing is lost while it was down.
 #  The V26 engine above is unchanged (only the @property indentation fix).
 # =====================================================================
-import os, time, threading, traceback, urllib.request, urllib.parse, urllib.error
+import os, time, socket, threading, traceback, urllib.request, urllib.parse, urllib.error
 from datetime import datetime, timezone, timedelta
 try:
     from zoneinfo import ZoneInfo
@@ -924,8 +924,55 @@ def binance(path, params):
 
 
 # ---------------- Telegram ----------------
-def tg_send(text, buttons=None, reply_to=None, silent=False):
-    """Returns the message_id (int) or None."""
+STATE_REF = None          # the bot's state (so the message guard survives restarts)
+
+# ---- one bot at a time: a newer copy (another Colab cell/tab/session on the same Drive) retires the older one ----
+import uuid
+INSTANCE_ID = uuid.uuid4().hex[:12]; STALE = False; _inst_checked = 0
+
+def claim_instance():
+    try:
+        with open(os.path.join(DATA_DIR, 'instance.json'), 'w') as f: json.dump({'id': INSTANCE_ID, 't': time.time()}, f)
+    except Exception as e: log(f'instance file not written: {e}')
+
+def is_current():
+    """False once another, newer copy of the bot has started: this copy then sends nothing and stops."""
+    global STALE, _inst_checked
+    if STALE: return False
+    if time.time() - _inst_checked < 20: return True
+    _inst_checked = time.time()
+    try:
+        with open(os.path.join(DATA_DIR, 'instance.json')) as f: cur = json.load(f).get('id')
+        if cur and cur != INSTANCE_ID:
+            STALE = True; log('A newer copy of the bot is running — this old copy stops now (no messages from it).')
+    except Exception: pass
+    return not STALE
+
+def tg_send(text, buttons=None, reply_to=None, silent=False, dedupe=True):
+    """Returns the message_id (int) or None.
+    Guard against repeats: the same text as a reply to the same message is never posted twice within 24 h
+    (only APEX re-alerts, which are meant to repeat, pass dedupe=False)."""
+    import hashlib
+    if not is_current(): return None
+    h = hashlib.sha1(f'{reply_to}|{text}'.encode()).hexdigest()[:16]
+    guard = STATE_REF.setdefault('msg_guard', {}) if STATE_REF is not None else _MSG_GUARD
+    if dedupe:
+        with LOCK:
+            old = guard.get(h)
+            if old and time.time() - old[0] < 86400:
+                log(f'Duplicate message blocked: {text[:60]!r}'); return old[1] or -1
+    if reply_to is not None and int(reply_to) <= 0: reply_to = None
+    mid = _tg_post(text, buttons, reply_to, silent)
+    if mid and dedupe:
+        with LOCK:
+            guard[h] = (time.time(), mid if mid > 0 else None)
+            if len(guard) > 5000:
+                for kk in sorted(guard, key=lambda x: guard[x][0])[:1000]: guard.pop(kk, None)
+    return mid
+
+_MSG_GUARD = {}
+
+def _tg_post(text, buttons=None, reply_to=None, silent=False):
     payload = {'chat_id': CHAT_ID, 'text': text, 'disable_web_page_preview': True}
     if silent: payload['disable_notification'] = True
     if buttons: payload['reply_markup'] = {'inline_keyboard': buttons}
@@ -947,7 +994,12 @@ def tg_send(text, buttons=None, reply_to=None, silent=False):
                     for b in row: b.pop('style', None)
                 continue
             log(f'Telegram HTTP {e.code}: {body}'); return None
+        except (TimeoutError, socket.timeout) as e:
+            # the request reached Telegram but the answer was lost: it was most likely posted -> do NOT post again
+            log(f'Telegram timeout (assumed delivered, not re-sent): {e}'); return -1
         except Exception as e:
+            if isinstance(getattr(e, 'reason', None), (TimeoutError, socket.timeout)):
+                log(f'Telegram timeout (assumed delivered, not re-sent): {e}'); return -1
             log(f'Telegram network error: {e}'); time.sleep(3)
     return None
 
@@ -1152,6 +1204,8 @@ def save_state(state):
         cutoff = time.time() - 60 * 86400
         state['alive'] = time.time()                  # last moment the bot was running (for the restart catch-up)
         state['sent'] = {k: v for k, v in state['sent'].items() if v > cutoff}
+        state['sent_sig'] = {k: v for k, v in state.get('sent_sig', {}).items() if v > cutoff}
+        state['msg_guard'] = {k: v for k, v in state.get('msg_guard', {}).items() if v[0] > time.time() - 86400}
         state['track'] = {k: v for k, v in state['track'].items() if v['state'] != 'done' or v['created'] > cutoff}
         state['trades'] = {k: v for k, v in state.get('trades', {}).items() if v['state'] != 'closed' or v.get('closed_ms', 0) / 1000 > cutoff}
         with open(STATE_FILE + '.tmp', 'w') as f: json.dump(state, f)
@@ -1275,6 +1329,9 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS):
             if not upgraded: late_min = int((now_ms - (int(cs[r['formed_bar']].timestamp) + TF_MS[tf])) / 60000)
         with LOCK:
             if key in state['sent']: continue
+            sig = f"{sym}|{tf}|{r['direction']}|{r['name']}|{r['e1']:.10g}|{r['e2']:.10g}|{r['sl']:.10g}"
+            if sig in state.setdefault('sent_sig', {}):   # same pattern levels under a shifted key: never twice
+                state['sent'][key] = time.time(); continue
         info = {'key': key, 'sym': sym, 'tf': tf, 'tick': tick, 'name': r['name'], 'strength': r['strength'],
                 'dir': r['direction'], 'e1': r['e1'], 'e2': r['e2'], 'sl': r['sl'], 'targets': list(r['targets']),
                 'formed_close_ms': int(cs[r['formed_bar']].timestamp) + TF_MS[tf], 'late_min': late_min,
@@ -1293,7 +1350,7 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS):
         sent += 1
         log(f'PROSPECTIVE sent: {sym} {tf} {r["name"]} strength {r["strength"]}' + (f' (missed, {late_min} min ago)' if late_min else ''))
         with LOCK:
-            state['sent'][key] = time.time()
+            state['sent'][key] = time.time(); state.setdefault('sent_sig', {})[sig] = time.time()
             if r['direction'] == 'Bullish':
                 info.update(state='armed', apex_first=None, apex_count=0, prospective_msg=mid,
                             last_min=info['formed_close_ms'], near_min=None, created=time.time())
@@ -1520,10 +1577,10 @@ def monitor_once(state):
                     if kind == 'close': paper_record(state, tr)
                     log(f'TRADE EVENT {kind}{num or ""}: {tr["sym"]} {tr["tf"]} {tr["name"]}')
                 if act == 'send':
-                    mid = tg_send(apex_message(tr, now_ms), buttons_for(tr, 'a'), reply_to=tr['apex_first'])
+                    mid = tg_send(apex_message(tr, now_ms), buttons_for(tr, 'a'), reply_to=tr['apex_first'], dedupe=False)
                     if mid:
                         tr['apex_count'] += 1
-                        if not tr['apex_first']: tr['apex_first'] = mid
+                        if not tr['apex_first'] and mid > 0: tr['apex_first'] = mid
                         log(f'APEX #{tr["apex_count"]} sent: {tr["sym"]} {tr["name"]} price {price}')
                         log_track('apex', tr, f'#{tr["apex_count"]} price {price}')
                     else:
@@ -1540,6 +1597,7 @@ def monitor_once(state):
 
 def monitor_loop(state):
     while True:
+        if not is_current(): return
         try: refresh_remote_settings(); monitor_once(state); daily_report(state)
         except Exception as e: log(f'monitor error: {e}')
         time.sleep(POLL_SEC)
@@ -1894,6 +1952,7 @@ def trade_step(t, state):
 
 def trader_loop(state):
     while True:
+        if not is_current(): return
         with LOCK:
             live = [k for k, t in state.get('trades', {}).items() if t['state'] != 'closed']
         for k in live:
@@ -1944,7 +2003,9 @@ def run_bot(first=True):
     refresh_remote_settings(force=True)
     ticks = symbols_and_ticks()
     log(f'Coins: {len(ticks)} | TF: {TIMEFRAMES} | strength>={MIN_STRENGTH} | SL {MIN_STOP_LOSS}-{MAX_STOP_LOSS}% | RRR {MINIMUM_RRR} | site: {SITE_OK}')
-    state = load_state()
+    global STATE_REF
+    state = load_state(); STATE_REF = state
+    claim_instance()
     if first and SEND_TEST_MESSAGE_ON_START:
         ok = tg_send(f'✅ بوت الهارمونيك يعمل الآن\nالفريم: {", ".join(TIMEFRAMES)} | عدد العملات: {len(ticks)}\n'
                      f'الفلاتر: القوة {MIN_STRENGTH}+ | الستوب {MIN_STOP_LOSS:g}%–{MAX_STOP_LOSS:g}% | RRR {MINIMUM_RRR}',
@@ -1962,6 +2023,7 @@ def run_bot(first=True):
     run_cycle(TIMEFRAMES, ticks, state, catchup_hours=ch)
     last_info = time.time()
     while True:
+        if not is_current(): return
         now_ms = int(time.time() * 1000)
         tfs = [tf for tf in TIMEFRAMES if tf in TF_MS]
         bound = {tf: ((now_ms - 4000) // TF_MS[tf]) * TF_MS[tf] for tf in tfs}
@@ -1987,6 +2049,7 @@ def main():
     while True:
         try:
             run_bot(first=(attempt == 0))
+            if STALE: break
         except KeyboardInterrupt:
             log('Stopped by user.'); break
         except Exception as e:
