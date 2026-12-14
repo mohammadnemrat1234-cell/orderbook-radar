@@ -278,3 +278,5 @@ body.chfull{overflow:hidden}
 .lwbar button.on{background:#1d4ed8;border-color:#3b82f6;color:#fff}
 .lwwrap.full{position:fixed;inset:0;z-index:9999;background:#060a14;height:100dvh!important;width:100vw}
 body.chfull{overflow:hidden}
+
+.lwax{position:absolute;right:0;top:0;bottom:26px;width:60px;z-index:3;touch-action:none;cursor:ns-resize}

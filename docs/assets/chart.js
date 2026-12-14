@@ -31,10 +31,11 @@ function make(cv) {
   const area = document.createElement('div'); area.className = 'lwarea'; wrap.appendChild(area);
   const host = document.createElement('div'); host.className = 'lwhost'; area.appendChild(host);
   const ov = document.createElement('canvas'); ov.className = 'lwov'; area.appendChild(ov);
+  const ax = document.createElement('div'); ax.className = 'lwax'; area.appendChild(ax);
   const leg = document.createElement('div'); leg.className = 'lwleg'; wrap.insertBefore(leg, area);
   bar.innerHTML = '<button data-a="pat">ABCD</button><button data-a="ruler">📏</button><button data-a="reset">⟲</button><button data-a="full">⛶</button>';
   wrap.insertBefore(bar, area);
-  const C = { cv, wrap, host, ov, leg, bar, sym: null, key: '', lvKey: '', lines: [], fitted: false, A: [],
+  const C = { cv, wrap, host, ov, ax, leg, bar, sym: null, key: '', lvKey: '', lines: [], fitted: false, A: [],
     showP: ls.get('hs_pat') === '1', ruler: false, R: null, full: false, sig: '' };
   const chart = LW.createChart(host, {
     autoSize: true,
@@ -66,12 +67,13 @@ function make(cv) {
   };
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && C.full) setFull(C, false); });
   document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && C.full && C.fsApi) { C.fsApi = false; setFull(C, false); } });
-  rulerInput(C); btns(C);
+  rulerInput(C); axisInput(C); btns(C);
   ['pointerdown', 'wheel', 'touchstart'].forEach(ev => host.addEventListener(ev, () => { C.userMoved = true; }, { passive: true }));
   const loop = () => {
     if (!wrap.isConnected) { C.dead = true; try { chart.remove(); } catch (e) {} return; }
     const w = host.clientWidth;
     if (w && w !== C.lastW) { C.lastW = w; if (!C.userMoved && C.A.length) resetView(C); }
+    try { const ps = chart.priceScale('right').width(), th = chart.timeScale().height(); if (C.axW !== ps || C.axH !== th) { C.axW = ps; C.axH = th; ax.style.width = ps + 'px'; ax.style.bottom = th + 'px'; } } catch (e) {}
     try { overlay(C); } catch (e) {}
     requestAnimationFrame(loop);
   };
@@ -237,6 +239,23 @@ function drawRuler(C, g, W, H, X, Y) {
   by = Math.max(4, Math.min(H - 42, by));
   g.fillStyle = `rgba(${col},.95)`; g.beginPath(); g.roundRect ? g.roundRect(bx, by, w, 38, 6) : g.rect(bx, by, w, 38); g.fill();
   g.fillStyle = '#fff'; g.textAlign = 'center'; g.fillText(l1, bx + w / 2, by + 15); g.font = '600 11px system-ui'; g.fillText(l2, bx + w / 2, by + 31); g.textAlign = 'left';
+}
+// price axis: drag up/down with one finger to stretch/squeeze prices (the page must not scroll here)
+function axisInput(C) {
+  const ax = C.ax, ps = () => C.chart.priceScale('right');
+  let st = null, lastTap = 0;
+  ax.addEventListener('pointerdown', e => {
+    e.preventDefault(); ax.setPointerCapture && ax.setPointerCapture(e.pointerId);
+    const r = ps().getVisibleRange(); if (!r) return; C.userMoved = true;
+    st = { y: e.clientY, from: r.from, to: r.to, moved: false };
+  });
+  ax.addEventListener('pointermove', e => {
+    if (!st) return; const dy = e.clientY - st.y; if (Math.abs(dy) > 3) st.moved = true; if (!st.moved) return;
+    const f = Math.exp(dy / 140), mid = (st.from + st.to) / 2, half = (st.to - st.from) / 2 * f;
+    ps().setVisibleRange({ from: mid - half, to: mid + half });
+  });
+  const end = () => { if (st && !st.moved) { const now = Date.now(); if (now - lastTap < 350) ps().setAutoScale(true); lastTap = now; } st = null; };
+  ax.addEventListener('pointerup', end); ax.addEventListener('pointercancel', end);
 }
 function rulerInput(C) {
   const ov = C.ov;
