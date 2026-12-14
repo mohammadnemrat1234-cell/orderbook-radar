@@ -116,7 +116,7 @@ function sigMount(el, arg) {
     <div class="foot">كل رقم في هذه الصفحة محسوب داخل جهازك من بيانات Binance العامة — ليست توصية مالية.</div></div>`;
   $('#toTerm').onclick = () => HS.setFocus(sym, sig.rec || null);
   cv = $('#cvSig'); rows = null;
-  HS.candles(sym, 260).then(r => { if (sig && sig.sym === sym) rows = HS.rowsToK(r); });
+  HS.candles(sym, 1000).then(r => { if (sig && sig.sym === sym) rows = HS.rowsToK(r); });
   renderLevels(); sigSlow();
 }
 function renderLevels() {

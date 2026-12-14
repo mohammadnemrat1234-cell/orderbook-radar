@@ -44,7 +44,7 @@ function onData(type, m) {
   if (type === 'candles' && m.sym === S.focus) { chartRows = HS.rowsToK(m.rows); chartSym = m.sym; }
 }
 function onFocus(sym) { HS.want(HS.focusStreams(sym).concat(['btcusdt@miniTicker'])); loadChart(sym); }
-function loadChart(sym) { chartRows = null; chartSym = sym; HS.candles(sym).then(rows => { if (sym === S.focus) { chartRows = HS.rowsToK(rows); chartSym = sym; } }); }
+function loadChart(sym) { chartRows = null; chartSym = sym; HS.candles(sym, 1000).then(rows => { if (sym === S.focus) { chartRows = HS.rowsToK(rows); chartSym = sym; } }); }
 function unmount() { root = null; }
 
 /* ---------- pipeline ---------- */

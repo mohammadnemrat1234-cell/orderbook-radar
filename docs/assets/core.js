@@ -193,7 +193,7 @@ HS.candles = function (sym, n) {                      // closed candles for char
   if (pending.has(sym)) return pending.get(sym).p;
   let res; const p = new Promise(r => (res = r));
   pending.set(sym, { p, res });
-  W.postMessage({ cmd: 'candles', sym, n: n || 220 });
+  W.postMessage({ cmd: 'candles', sym, n: n || 1000 });
   return p;
 };
 function onWorker(m) {
@@ -289,35 +289,46 @@ HS.drawChart = function (cv, o) {
   if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
   const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
   g.direction = 'ltr'; g.textAlign = 'left';
-  let K = (o.candles || []).slice();
+  cv._o = o; if (!cv._bound) HS.chartInteract(cv);
+  let vw = cv._vw; if (!vw || vw.sym !== o.sym) vw = cv._vw = { sym: o.sym, n: null, off: 0, ys: 1, yo: 0, cx: null };
+  const A = (o.candles || []).slice();
   const live = o.live;
-  // show enough history for the whole X-A-B-C leg (between 60 and 220 candles)
-  if (o.levels && o.levels.pts && o.levels.pts.length && K.length) {
+  if (live && A.length && live.t > A[A.length - 1].t) A.push(live);
+  else if (live && A.length && live.t === A[A.length - 1].t) A[A.length - 1] = live;
+  // default view: enough history for the whole X-A-B-C leg (between 60 and 220 candles)
+  let nd = o.minBars || 90;
+  if (o.levels && o.levels.pts && o.levels.pts.length && A.length) {
     const t0 = Math.min(...o.levels.pts.map(p => p.t));
-    let i0 = K.findIndex(k => k.t >= t0); if (i0 < 0) i0 = 0;
-    const want = Math.max(o.minBars || 60, K.length - i0 + 4);
-    K = K.slice(-Math.min(220, want));
-  } else K = K.slice(-(o.minBars || 90));
-  if (live && K.length && live.t > K[K.length - 1].t) K.push(live);
-  else if (live && K.length && live.t === K[K.length - 1].t) K[K.length - 1] = live;
-  if (!K.length) { g.fillStyle = '#5a6480'; g.font = '12px JetBrains Mono'; g.fillText('loading candles…', 14, 24); return; }
+    let i0 = A.findIndex(k => k.t >= t0); if (i0 < 0) i0 = 0;
+    nd = Math.min(220, Math.max(o.minBars || 60, A.length - i0 + 4));
+  }
+  if (!A.length) { g.fillStyle = '#5a6480'; g.font = '12px JetBrains Mono'; g.fillText('loading candles…', 14, 24); return; }
+  // user view (zoom / pan) — like TradingView
+  const n = Math.max(8, Math.min(A.length, Math.round(vw.n || nd)));
+  vw.off = Math.max(-Math.floor(n * 0.7), Math.min(A.length - n, vw.off));
+  const offI = Math.round(vw.off), s0 = A.length - n - Math.max(0, offI);
+  const K = A.slice(s0, s0 + n), spare = Math.max(0, -offI);
   const lv = o.levels; const sym = o.sym;
   const narrow = W < 560;
   g.font = '600 10px JetBrains Mono';
   const labW = lv ? Math.max(...lv.targets.map((t, i) => g.measureText(`T${i + 1} ${fp(t, sym, true)}${narrow ? '' : '  +00.00%'}`).width)) + 14 : 70;
   const padR = Math.min(W * 0.42, Math.max(70, labW)), padT = 14, padB = 22, cw = W - padR;
-  const n = K.length, step = cw / (n + (lv ? 6 : 1)), bw = Math.max(1.2, step * 0.62);
+  const step = cw / (n + (lv ? 6 : 1) + spare), bw = Math.max(1.2, step * 0.62);
   let lo = Math.min(...K.map(k => k.l)), hi = Math.max(...K.map(k => k.h));
   const clipped = [];
-  if (lv) {
+  if (lv && vw.n == null) {
     lo = Math.min(lo, lv.sl, lv.e2); hi = Math.max(hi, lv.targets[3]);
     for (let i = 4; i < lv.targets.length; i++) { if (lv.targets[i] <= hi + (hi - lo) * 0.25) hi = Math.max(hi, lv.targets[i]); else clipped.push(i); }
     if (lv.pts) for (const p of lv.pts) if (p && p.v != null) { lo = Math.min(lo, p.v); hi = Math.max(hi, p.v); }
   }
-  const pad = (hi - lo) * 0.05; lo -= pad; hi += pad;
+  { const pad = (hi - lo) * 0.05 || hi * 0.01; lo -= pad; hi += pad; }
+  { const mid = (lo + hi) / 2 + vw.yo * (hi - lo), half = (hi - lo) / 2 / vw.ys; lo = mid - half; hi = mid + half; }
+  if (lv && vw.n != null) for (let i = 0; i < lv.targets.length; i++) if (lv.targets[i] > hi) clipped.push(i);
   const y = v => padT + (hi - v) / (hi - lo) * (H - padT - padB);
   const xAt = i => i * step + step / 2;
-  const idxOf = t => { if (t == null) return -1; let a = 0, b = n - 1; if (t < K[0].t) return -1; while (a < b) { const m = (a + b + 1) >> 1; if (K[m].t <= t) a = m; else b = m - 1; } return a; };
+  const idxOf = t => { if (t == null) return -1e9; let a = 0, b = A.length - 1; if (t < A[0].t) return -1e9; while (a < b) { const m = (a + b + 1) >> 1; if (A[m].t <= t) a = m; else b = m - 1; } return a - s0; };
+  cv._geo = { cw, step, padT, padB, H, lo, hi, n, K, sym };
+  g.save(); g.beginPath(); g.rect(0, 0, cw, H); g.clip();
   // grid
   g.strokeStyle = 'rgba(130,150,200,.07)'; g.lineWidth = 1;
   for (let k = 1; k < 5; k++) { const yy = padT + k * (H - padT - padB) / 5; g.beginPath(); g.moveTo(0, yy); g.lineTo(cw, yy); g.stroke(); }
@@ -328,7 +339,7 @@ HS.drawChart = function (cv, o) {
   let xStart = 0;
   if (lv) {
     const fi = idxOf(lv.formedT);
-    xStart = fi >= 0 ? xAt(fi) : cw * 0.55;
+    xStart = fi > -1e8 ? Math.max(0, Math.min(cw, xAt(fi))) : cw * 0.55;
     // reward zone E1→T4 and risk zone E2→SL, drawn from the signal candle to the right edge
     const rg = g.createLinearGradient(0, y(lv.targets[3]), 0, y(lv.e1));
     rg.addColorStop(0, 'rgba(34,197,94,.16)'); rg.addColorStop(1, 'rgba(34,197,94,.03)');
@@ -349,7 +360,7 @@ HS.drawChart = function (cv, o) {
   if (lv) {
     // harmonic legs X-A-B-C-D (D = entry zone)
     if (lv.pts && lv.pts.length) {
-      const P = lv.pts.map(p => p && p.t != null ? { x: xAt(idxOf(p.t)), y: y(p.v), l: p.l, ok: idxOf(p.t) >= 0 } : null).filter(p => p && p.ok);
+      const P = lv.pts.map(p => p && p.t != null ? { x: xAt(idxOf(p.t)), y: y(p.v), l: p.l, ok: idxOf(p.t) > -1e8 } : null).filter(p => p && p.ok);
       if (P.length >= 2) {
         const dX = Math.min(cw - 4, xStart + step * 3), dY = y((lv.e1 + lv.e2) / 2);
         g.strokeStyle = 'rgba(96,165,250,.95)'; g.lineWidth = 1.6; g.beginPath(); g.moveTo(P[0].x, P[0].y);
@@ -365,6 +376,7 @@ HS.drawChart = function (cv, o) {
         g.textAlign = 'left'; g.textBaseline = 'alphabetic';
       }
     }
+    g.restore(); g.save();
     // level lines + labels on the right
     const labels = [];
     const line = (v, color, dash, txt, tcol, w) => {
@@ -389,6 +401,7 @@ HS.drawChart = function (cv, o) {
     if (clipped.length) { g.fillStyle = 'rgba(74,222,128,.7)'; g.fillText(`T${clipped[0] + 1}+ ↑ ${fp(lv.targets[clipped[clipped.length - 1]], sym, true)}`, cw + 7, padT + 4); }
     g.textBaseline = 'alphabetic';
   }
+  g.restore();
   // live price tag
   const lp = o.price != null ? o.price : K[n - 1].c;
   if (lp >= lo && lp <= hi) {
@@ -398,6 +411,86 @@ HS.drawChart = function (cv, o) {
     const tw = g.measureText(tx).width + 10;
     g.fillRect(cw - tw - 2, py - 8, tw, 16); g.fillStyle = '#fff'; g.textBaseline = 'middle'; g.fillText(tx, cw - tw + 3, py); g.textBaseline = 'alphabetic';
   }
+  // crosshair (tap / mouse) with price, time and OHLC
+  const c = vw.cx;
+  if (c && c.x < cw && c.y > padT && c.y < H - padB) {
+    const i = Math.max(0, Math.min(n - 1, Math.floor(c.x / step))), k = K[i], xx = xAt(i), pv = hi - (c.y - padT) / (H - padT - padB) * (hi - lo);
+    g.strokeStyle = 'rgba(200,210,235,.55)'; g.lineWidth = 1; g.setLineDash([3, 3]);
+    g.beginPath(); g.moveTo(xx, 0); g.lineTo(xx, H - padB); g.moveTo(0, c.y); g.lineTo(W, c.y); g.stroke(); g.setLineDash([]);
+    g.font = '700 10px JetBrains Mono'; g.textBaseline = 'middle';
+    const pt = fp(pv, sym), pw = g.measureText(pt).width + 10;
+    g.fillStyle = '#334155'; g.fillRect(cw + 2, c.y - 8, pw, 16); g.fillStyle = '#fff'; g.fillText(pt, cw + 7, c.y);
+    if (k) {
+      const tt = fmtT(k.t), tw2 = g.measureText(tt).width + 10, tx2 = Math.max(0, Math.min(cw - tw2, xx - tw2 / 2));
+      g.fillStyle = '#334155'; g.fillRect(tx2, H - padB + 2, tw2, 16); g.fillStyle = '#fff'; g.fillText(tt, tx2 + 5, H - padB + 10);
+      const ch = 100 * (k.c / k.o - 1), info = `O ${fp(k.o, sym)}  H ${fp(k.h, sym)}  L ${fp(k.l, sym)}  C ${fp(k.c, sym)}  ${pc(ch)}`;
+      g.font = '600 10px JetBrains Mono'; const iw = g.measureText(info).width + 10;
+      g.fillStyle = 'rgba(8,12,24,.88)'; g.fillRect(4, 40, Math.min(cw - 8, iw), 16);
+      g.fillStyle = ch >= 0 ? '#4ade80' : '#fb7185'; g.fillText(info, 9, 48);
+    }
+    g.textBaseline = 'alphabetic';
+  }
+};
+
+/* ---------- chart controls: zoom / pan / pinch / crosshair / full screen (TradingView-like) ---------- */
+HS.chartInteract = function (cv) {
+  cv._bound = true;
+  const wrap = document.createElement('div'); wrap.className = 'chwrap';
+  cv.parentNode.insertBefore(wrap, cv); wrap.appendChild(cv);
+  const bar = document.createElement('div'); bar.className = 'chbar';
+  bar.innerHTML = '<button data-a="out" title="تصغير">−</button><button data-a="in" title="تكبير">+</button><button data-a="reset" title="الوضع الأصلي">⟲</button><button data-a="full" title="ملء الشاشة">⛶</button>';
+  wrap.appendChild(bar);
+  const V = () => cv._vw, G = () => cv._geo, redraw = () => { if (cv._o) HS.drawChart(cv, cv._o); };
+  const zoom = f => { const v = V(), g = G(); if (!v || !g) return; v.n = Math.max(8, Math.min(1000, g.n * f)); redraw(); };
+  const reset = () => { const v = V(); if (v) { v.n = null; v.off = 0; v.ys = 1; v.yo = 0; v.cx = null; } redraw(); };
+  const full = on => {
+    wrap.classList.toggle('full', on); document.body.classList.toggle('chfull', on);
+    if (on) { cv._h = cv.style.height; cv.style.height = 'calc(100dvh - 8px)'; } else cv.style.height = cv._h || '';
+    bar.querySelector('[data-a=full]').textContent = on ? '✕' : '⛶'; redraw();
+  };
+  bar.onclick = e => { const a = e.target.dataset && e.target.dataset.a; if (!a) return; e.stopPropagation();
+    if (a === 'in') zoom(1 / 1.35); else if (a === 'out') zoom(1.35); else if (a === 'reset') reset(); else full(!wrap.classList.contains('full')); };
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && wrap.classList.contains('full')) full(false); });
+  cv.addEventListener('wheel', e => { e.preventDefault(); const v = V(), g = G(); if (!v || !g) return;
+    if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) { v.off += (e.deltaX || e.deltaY) / g.step * 0.6; redraw(); }
+    else zoom(e.deltaY > 0 ? 1.12 : 1 / 1.12); }, { passive: false });
+  const P = new Map(); let st = null, moved = false, lastTap = 0;
+  const pos = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  cv.addEventListener('pointerdown', e => {
+    cv.setPointerCapture && cv.setPointerCapture(e.pointerId); P.set(e.pointerId, pos(e));
+    const v = V(), g = G(); if (!v || !g) return; moved = false;
+    if (P.size === 2) { const [a, b] = [...P.values()]; st = { pinch: Math.hypot(a.x - b.x, a.y - b.y) || 1, n: g.n }; }
+    else { const p = pos(e); st = { x: p.x, y: p.y, off: v.off, yo: v.yo, ys: v.ys, axis: p.x > g.cw, step: g.step, ph: g.H - g.padT - g.padB }; }
+  });
+  cv.addEventListener('pointermove', e => {
+    const v = V(), g = G(); if (!v || !g) return; const p = pos(e);
+    if (!P.has(e.pointerId)) { if (e.pointerType === 'mouse') { v.cx = p; redraw(); } return; }
+    P.set(e.pointerId, p);
+    if (!st) return;
+    if (st.pinch && P.size >= 2) { const [a, b] = [...P.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y) || 1; v.n = Math.max(8, Math.min(1000, st.n * st.pinch / d)); moved = true; redraw(); return; }
+    if (st.pinch) return;
+    const dx = p.x - st.x, dy = p.y - st.y;
+    if (!moved && Math.hypot(dx, dy) < 6) return; moved = true;
+    if (st.axis) v.ys = Math.max(0.15, Math.min(20, st.ys * Math.exp(-dy / 160)));
+    else { v.off = st.off + dx / st.step; if (e.pointerType === 'mouse' || wrap.classList.contains('full')) v.yo = st.yo + dy / st.ph / v.ys; }
+    if (e.pointerType === 'mouse') v.cx = null;
+    redraw();
+  });
+  const up = e => {
+    const v = V(); P.delete(e.pointerId);
+    if (P.size < 2 && st && st.pinch) st = null;
+    if (!P.size) {
+      if (!moved && v && e.type === 'pointerup') {
+        const now = Date.now();
+        if (now - lastTap < 320) reset();
+        else if (e.pointerType !== 'mouse') { const p = pos(e); v.cx = v.cx && Math.abs(v.cx.x - p.x) < 14 ? null : p; redraw(); }
+        lastTap = now;
+      }
+      st = null;
+    }
+  };
+  cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+  cv.addEventListener('pointerleave', e => { const v = V(); if (e.pointerType === 'mouse' && v && !P.size) { v.cx = null; redraw(); } });
 };
 // levels object for drawChart from a scan record or URL params
 HS.levelsFrom = function (r) {
