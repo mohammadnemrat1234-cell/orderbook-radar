@@ -253,6 +253,7 @@ function onWorker(m) {
       if (HS.onReplayDone) HS.onReplayDone();
       break;
     case 'corr': S.links = m.links; break;
+    case 'learn': if (m.ok) { S.learn = m; S.learnErr = null; } else S.learnErr = m.why; break;
     case 'candles': {
       S.candleCache.set(m.sym, { rows: m.rows, at: Date.now() });
       const pnd = pending.get(m.sym); if (pnd) { pending.delete(m.sym); pnd.res(m.rows); }
@@ -574,7 +575,7 @@ HS.boot = async function () {
   const sp = Q.get('s'); if (sp) { S.focus = sp.toUpperCase(); S.userFocus = true; }
   // the scanner (V26 engine) runs in a worker so the page stays smooth
   await loadSettings();
-  W = new Worker('assets/worker.js?v=13');
+  W = new Worker('assets/worker.js?v=20');
   W.onmessage = e => onWorker(e.data);
   W.onerror = e => HS.log('err', 'worker error: ' + (e.message || e));
   window.addEventListener('hashchange', route);

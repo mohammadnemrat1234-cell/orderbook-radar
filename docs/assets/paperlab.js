@@ -63,8 +63,10 @@ function paperMount(el) {
     <div class="simple" style="max-width:none"><div class="card"><div class="eyebrow">🧱 عمق التاريخ</div>
       <div class="note">الشموع تُحفظ على جهازك وتتراكم مع كل زيارة، فيكبر سجل التداول الورقي تلقائياً مع الوقت. يمكنك أيضاً جلب تاريخ أقدم الآن (حتى 60 يوماً من الإعادة).</div>
       <button class="btn" id="deep" style="margin-top:10px">⏬ جلب تاريخ أقدم (+41 يوماً)</button></div></div>
+    <div id="lrnBox"></div>
   </div>`;
   cvEq = $('#cvEq');
+  if (HS.renderLearn) HS.renderLearn($('#lrnBox'));
   $('#deep').onclick = () => { HS.deepen(); $('#deep').disabled = true; $('#deep').textContent = 'جارٍ الجلب…'; };
   paperSlow(true);
 }
@@ -123,7 +125,7 @@ function drawEq(curve) {
   g.strokeStyle = `rgb(${col})`; g.lineWidth = 1.8; g.stroke();
   g.fillStyle = `rgb(${col})`; g.beginPath(); g.arc(x(curve[curve.length - 1][0]), y(last), 3.5, 0, 7); g.fill();
 }
-HS.views.paper = { mount: paperMount, unmount: () => { proot = null; cvEq = null; }, slow: () => paperSlow(false), onData: (t) => { if (t === 'replayDone' || t === 'replay') paperSlow(t === 'replayDone'); } };
+HS.views.paper = { mount: paperMount, unmount: () => { proot = null; cvEq = null; }, slow: () => paperSlow(false), onData: (t) => { if (t === 'replayDone' || t === 'replay') paperSlow(t === 'replayDone'); if ((t === 'learn' || t === 'phase') && HS.renderLearn) HS.renderLearn($('#lrnBox')); } };
 
 /* ======================= LEARNING LAB ======================= */
 let lroot = null, labCache = null, labAt = 0;
@@ -264,7 +266,8 @@ function labMount(el) {
     <div class="simple" style="max-width:none"><div class="card"><h1>🧠 مختبر التعلم التراكمي</h1>
       <div class="lead">يتعلّم من <b>كل نموذج</b> ظهر في الماضي — المؤهل وغير المؤهل — ونتيجته الحقيقية، ليبحث عن أقوى الشروط وأسرعها ربحاً، وعن أشياء قد لا نراها. كل نتيجة تُختبر على فترة لاحقة لم يتدرب عليها (Walk-forward)، وكل مراجعة تُحفظ في سجل المراجعات على جهازك وتتراكم مع الوقت.</div>
       <div class="eyebrow" style="margin:12px 0 0"><span class="dot"></span><span id="lbLine"></span></div></div></div>
-    <div id="lbBody"></div></div>`;
+    <div id="rsBox"></div><div id="lbBody"></div></div>`;
+  if (HS.renderResearch) HS.renderResearch($('#rsBox'));
   labCache = null; labSlow(true);
 }
 function labSlow(force) {
@@ -303,5 +306,5 @@ function labSlow(force) {
     `<div class="simple" style="max-width:none"><div class="card note rtl"><b>تنبيه أمانة:</b> كل الأرقام هنا نتائج حقيقية من الماضي على هذه الفترة فقط، والماضي لا يضمن المستقبل. الاختبار على بيانات لاحقة يقلل خداع الصدفة لكنه لا يلغيه، خاصة مع العينات الصغيرة. لا يغيّر المختبر شروط البوت تلقائياً — أي تغيير يكون بقرار منك بعد أن يثبت التحسن في أكثر من مراجعة.</div></div>`;
   const ex = $('#exp'); if (ex) ex.onclick = () => { const blob = new Blob([JSON.stringify(reviews, null, 2)], { type: 'application/json' }); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'harmonic-review-log.json'; a.click(); };
 }
-HS.views.lab = { mount: labMount, unmount: () => { lroot = null; }, slow: () => labSlow(false), onData: (t) => { if (t === 'replayDone') labSlow(true); } };
+HS.views.lab = { mount: labMount, unmount: () => { lroot = null; }, slow: () => labSlow(false), onData: (t) => { if (t === 'replayDone') labSlow(true); if ((t === 'learn' || t === 'phase') && HS.renderResearch) HS.renderResearch($('#rsBox')); } };
 })();

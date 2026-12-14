@@ -303,3 +303,8 @@ body.light .tabs a.on{color:#1d4ed8}
 .lwwrap.lwlight .lwbar button.on{background:#1d4ed8;color:#fff}
 .lwwrap.lwlight .lwleg{color:#64748b}.lwwrap.lwlight .lwleg b{color:#0f172a}
 .lwwrap.lwlight.full{background:#fff}
+
+/* learner (bot 3/4) */
+.lrn-t{border-bottom:1px solid var(--line);padding:8px 0}.lrn-t summary{cursor:pointer;list-style:none;line-height:1.6}
+.lrn-note{white-space:pre-wrap;font:12.5px/1.7 var(--ar);background:rgba(130,150,200,.06);border-radius:10px;padding:8px 10px;margin-top:6px;direction:rtl}
+.lrn-r{border-bottom:1px solid var(--line);padding:7px 0;font-size:13px;line-height:1.6}

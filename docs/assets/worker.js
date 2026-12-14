@@ -2,7 +2,7 @@
  * Fetches real Binance Spot candles for the permitted coins, keeps them in IndexedDB on this device
  * (so history accumulates visit after visit), runs the V26 engine exactly like the Telegram bot,
  * and replays the bot's decisions to measure real outcomes. Nothing here is simulated. */
-importScripts('engine.js?v=11');
+importScripts('engine.js?v=11', 'learner.js?v=7');
 const H = self.HSI;
 const API = 'https://data-api.binance.vision/api/v3';
 const TF_MS = { '5m': 3e5, '15m': 9e5, '30m': 18e5, '1h': 36e5, '2h': 72e5, '4h': 144e5, '1d': 864e5 };
@@ -10,7 +10,15 @@ let TF = '1h', STEP = 36e5, OFFSET = 0, CFG = {}, COINS = [], ticks = {}, quoteV
 const store = new Map();                  // sym -> [[openTime, o, h, l, c, v], ...] closed candles only
 const MAX_KEEP = 4000;                    // up to ~166 days of 1h history per coin on this device
 const REPLAY_MAX = 1440;                  // replay at most the last 60 days (keeps phones fast)
-let busy = false, deepenRequested = 0, btcRet = new Map();
+let busy = false, deepenRequested = 0, btcRet = new Map(), learnDeepened = false;
+function runLearner(recs) {
+  post('phase', { phase: 'learn' });
+  try {
+    const t0 = performance.now(), res = self.HSLEARN.learn(store, recs);
+    if (res.ok) log('sys', `learner: ${res.cands} opportunities studied · ${res.nTrades} trades · balance $${res.eq} · ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+    post('learn', res);
+  } catch (e) { log('err', 'learner failed: ' + e.message); post('learn', { ok: false, why: e.message }); }
+}
 const post = (type, data) => self.postMessage(Object.assign({ type }, data));
 const log = (level, text) => post('log', { level, text });
 const now = () => Date.now() + OFFSET;
@@ -237,17 +245,22 @@ async function cycle(reason) {
     }
     post('scanDone', { ms: Math.round(performance.now() - t0), at: now() });
     post('corr', { links: correlations() });
+    if (TF === '1h' && self.HSLEARN && !learnDeepened && (store.get('BTCUSDT') || []).length < 2600) {
+      learnDeepened = true; log('sys', 'learner: fetching older history (one time on this device)');
+      for (let p = 0; p < 2; p++) { let dd = 0; await pool(COINS, 4, async s => { try { await deepen(s); } catch (e) {} dd++; post('progress', { phase: 'deepen', done: dd, total: COINS.length, sym: s }); }); }
+    }
     post('phase', { phase: 'replay' });
     buildBtc();
-    n = 0;
+    n = 0; const allRecs = [];
     for (const s of COINS) {
       const r = replayCoin(s);
       n++;
-      if (r) post('replay', r);
+      if (r) { post('replay', r); for (const x of r.recs) allRecs.push(x); }
       post('progress', { phase: 'replay', done: n, total: COINS.length, sym: s });
       if (n % 4 === 0) await sleep(0);
     }
     post('replayDone', { ms: Math.round(performance.now() - t0), at: now() });
+    if (TF === '1h' && self.HSLEARN) { runLearner(allRecs); post('phase', { phase: 'idle' }); }
   } catch (e) { log('err', 'cycle failed: ' + e.message); }
   busy = false;
 }
