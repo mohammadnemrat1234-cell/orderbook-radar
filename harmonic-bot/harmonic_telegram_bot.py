@@ -1243,7 +1243,7 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS):
                                 cs[p.ai].timestamp, cs[p.bi].timestamp, cs[p.ci].timestamp))
     with LOCK:
         for k, tr in state['track'].items():
-            if tr['sym'] == sym and tr['tf'] == tf and tr['state'] != 'done' and k not in alive:
+            if tr['sym'] == sym and tr['tf'] == tf and tr['state'] not in ('done', 'intrade') and k not in alive:
                 tr['state'] = 'done'; tr['reason'] = 'pattern invalidated by indicator'
                 log_track('apex_stop', tr, tr['reason'])
     sent = 0
@@ -1318,11 +1318,17 @@ def apex_step(tr, minutes, price, now_ms):
     """Pure state machine. minutes = [(open_ms, high, low)] of 1m candles since the last check
     (the newest one may still be forming). Returns 'send' when an APEX must go out now."""
     if tr['state'] == 'done': return None
+    if tr['state'] == 'intrade': return trade_events(tr, minutes, price)
     e1 = tr['e1']; t_stop = tr['targets'][APEX_STOP_TARGET - 1]
     near = e1 * (1 + APEX_NEAR_PCT / 100)
     seen = [m for m in minutes if m[0] + 60_000 > tr['formed_close_ms']]      # only after the signal candle closed
-    if any(lo <= e1 for _, _, lo in seen) or price <= e1:
-        tr['state'] = 'done'; tr['reason'] = 'entry 1 reached (order filled)'; return None
+    hit = next((m for m in seen if m[2] <= e1), None)
+    if hit or price <= e1:
+        tr['state'] = 'intrade'; tr['reason'] = 'entry 1 reached (order filled)'
+        tr['e1_min'] = hit[0] if hit else (now_ms // 60_000) * 60_000
+        tr['best_tp'] = 0; tr['e2_hit'] = False
+        tr.setdefault('events', []).append(('e1', None))
+        return trade_events(tr, [m for m in seen if m[0] >= tr['e1_min']], price)
     c = tr.get('c')                                   # bullish: price breaks above point C before entry -> pattern failed
     if c and (any(hi > c for _, hi, _ in seen) or price > c):
         tr['state'] = 'done'; tr['reason'] = 'C broken before entry (pattern invalidated)'; return 'cancel'
@@ -1342,6 +1348,31 @@ def apex_step(tr, minutes, price, now_ms):
         tr['state'] = 'near'; tr['near_min'] = (now_ms // 60_000) * 60_000; tr['last_sent_ms'] = now_ms
         return 'send'
     return None
+
+def trade_events(tr, minutes, price):
+    """After entry 1: queue channel replies for entry 2, every target and the stop. Ends at T7 or SL."""
+    ev = tr.setdefault('events', [])
+    for st, hi, lo in minutes:
+        if st < tr['e1_min']: continue
+        if not tr['e2_hit'] and lo <= tr['e2']: tr['e2_hit'] = True; ev.append(('e2', None))
+        if lo <= tr['sl']:
+            ev.append(('sl', None)); tr['state'] = 'done'; tr['reason'] = 'stop loss'; return 'events'
+        if st > tr['e1_min']:                        # targets only after the entry minute
+            while tr['best_tp'] < 7 and hi >= tr['targets'][tr['best_tp']]:
+                tr['best_tp'] += 1; ev.append(('tp', tr['best_tp']))
+            if tr['best_tp'] >= 7: tr['state'] = 'done'; tr['reason'] = 'T7 reached'; return 'events'
+    return 'events' if ev else None
+
+def event_text(tr, kind, k):
+    tick = tr['tick']; E1 = tr['e1']; avg = (tr['e1'] + tr['e2']) / 2 if tr.get('e2_hit') else E1
+    head = f'{tr["sym"][:-4]}/USDT | {tr["tf"]} | {tr["name"]}'
+    if kind == 'e1': return f'✅ تم تفعيل الدخول 1 عند {clean_price(E1, tick)}\n{head}'
+    if kind == 'e2': return f'✅ تم تفعيل الدخول 2 عند {clean_price(tr["e2"], tick)}\n{head}'
+    if kind == 'tp':
+        T = tr['targets'][k - 1]
+        return (f'🎯 تحقق الهدف {k}: {clean_price(T, tick)} (+{(T / E1 - 1) * 100:.2f}% من الدخول 1'
+                + (f'، +{(T / avg - 1) * 100:.2f}% من المتوسط' if tr.get('e2_hit') else '') + f')\n{head}')
+    return f'🛑 ضرب الستوب {clean_price(tr["sl"], tick)} ({(tr["sl"] / avg - 1) * 100:.2f}%)\n{head}'
 
 def monitor_once(state):
     with LOCK:
@@ -1367,6 +1398,9 @@ def monitor_once(state):
                                   reply_to=tr.get('apex_first') or tr.get('prospective_msg'))
                     log(f'CANCEL sent: {tr["sym"]} {tr["tf"]} {tr["name"]} (C broken)')
                     log_track('cancel', tr, 'C broken before entry')
+                for kind, k in tr.pop('events', []):
+                    tg_send(event_text(tr, kind, k), reply_to=tr.get('prospective_msg'))
+                    log(f'TRADE EVENT {kind}{k or ""}: {tr["sym"]} {tr["tf"]} {tr["name"]}')
                 if act == 'send':
                     mid = tg_send(apex_message(tr, now_ms), buttons_for(tr, 'a'), reply_to=tr['apex_first'])
                     if mid:
