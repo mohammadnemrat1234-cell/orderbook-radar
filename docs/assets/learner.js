@@ -21,7 +21,7 @@ const P = {
   breedEvery: 14 * DAY, testDays: 30,
   anchor: Date.UTC(2026, 7, 16),             // fixed start (16 Aug 2026): same result on every device, then cumulative
 };
-const FAM_AR = { v26: 'إشارات صهيب (V26)', vol: 'انفجار فوليوم', brk: 'اختراق قمة', dip: 'شراء بعد هبوط قوي', pb: 'ارتداد بترند صاعد' };
+const FAM_AR = { v26: 'إشارات صهيب (V26)', vol: 'انفجار فوليوم', brk: 'اختراق قمة', dip: 'شراء بعد هبوط قوي', pb: 'ارتداد بترند صاعد', sqz: 'عصرة الشورتات', flush: 'تفريغ العقود ثم ارتداد', smart: 'كبار المتداولين لونج والسعر نازل' };
 const PLAN_AR = { S1: 'إدارة صهيب 50/25/25', S2: 'بيع كامل عند T1', S3: 'نصف T1 ونصف T3', X1: 'بيع كامل عند 1R', X2: 'نصف عند 1R والباقي 2R', X3: 'بيع كامل عند 3R' };
 const REG_AR = r => `${r & 1 ? 'بيتكوين صاعد' : 'بيتكوين هابط'} · ${r & 2 ? 'أغلب العملات فوق المتوسط' : 'أغلب العملات تحت المتوسط'} · ${r & 4 ? 'تذبذب عالي' : 'تذبذب هادئ'}`;
 
@@ -68,17 +68,30 @@ function baseVariants() {
   for (const N of [24, 72]) for (const m of [1.5, 2.5]) V.push({ fam: 'brk', p: { N }, m });
   for (const X of [8, 15]) for (const m of [1.5, 2.5]) V.push({ fam: 'dip', p: { X }, m });
   for (const R of [35, 45]) for (const m of [1.5, 2.5]) V.push({ fam: 'pb', p: { R }, m });
+  for (const F of [10, 30]) for (const m of [1.5, 2.5]) V.push({ fam: 'sqz', p: { F }, m });
+  for (const X of [10, 20]) for (const m of [1.5, 2.5]) V.push({ fam: 'flush', p: { X }, m });
+  for (const L of [200, 250]) for (const m of [1.5, 2.5]) V.push({ fam: 'smart', p: { L }, m });
   return V.map(v => Object.assign(v, { id: vid(v), gen: 0, born: 0 }));
 }
 const vid = v => `${v.fam}:${Object.values(v.p).map(x => +(+x).toFixed(2)).join(',')}:${v.m}`;
 function vDesc(v) {
   if (v.fam === 'v26') return FAM_AR.v26 + (v.p.name ? ' · ' + v.p.name : '');
-  const s = { vol: `فوليوم أكبر من المعدل ${v.p.k}× وشمعة خضرا`, brk: `إغلاق فوق أعلى قمة آخر ${v.p.N} ساعة وفوق متوسط 50`, dip: `هبوط ${v.p.X}% أو أكثر خلال 24 ساعة ثم شمعة خضرا`, pb: `ترند صاعد ونزول RSI تحت ${v.p.R} ثم شمعة خضرا` }[v.fam];
+  const s = { vol: `فوليوم أكبر من المعدل ${v.p.k}× وشمعة خضرا`, brk: `إغلاق فوق أعلى قمة آخر ${v.p.N} ساعة وفوق متوسط 50`, dip: `هبوط ${v.p.X}% أو أكثر خلال 24 ساعة ثم شمعة خضرا`, pb: `ترند صاعد ونزول RSI تحت ${v.p.R} ثم شمعة خضرا`,
+    sqz: `تمويل سالب (الشورتات بيدفعوا) ${(v.p.F / 10).toFixed(1)} نقطة أساس أو أكثر والعقود المفتوحة طالعة وشمعة خضرا`,
+    flush: `العقود المفتوحة نزلت ${v.p.X}% خلال 24 ساعة والسعر هابط 5% ثم شمعة خضرا`,
+    smart: `كبار المتداولين لونج بنسبة ${(v.p.L / 100).toFixed(1)} أو أكثر والسعر نازل 3% ثم شمعة خضرا` }[v.fam];
   return `${FAM_AR[v.fam]}: ${s} · ستوب ${v.m}×ATR`;
 }
 function detect(v, d, i) {
   if (i < 80) return false;
   const c = d.c[i], o = d.o[i];
+  if (v.fam === 'sqz' || v.fam === 'flush' || v.fam === 'smart') {
+    const x = d.dv ? d.dv(d.t[i]) : null; if (!x || !(c > o)) return false;
+    const r24 = 100 * (c / d.c[i - 24] - 1);
+    if (v.fam === 'sqz') return x.prem != null && x.oi24 != null && x.prem <= -v.p.F && x.oi24 > 0;
+    if (v.fam === 'flush') return x.oi24 != null && x.oi24 <= -v.p.X * 10 && r24 <= -5;
+    return x.ls != null && x.ls >= v.p.L && r24 <= -3;
+  }
   if (v.fam === 'vol') return c > o && d.v[i] > v.p.k * d.va[i - 1] && c / d.c[i - 1] < 1.08;
   if (v.fam === 'brk') { let mx = 0; for (let k = i - v.p.N; k < i; k++) mx = Math.max(mx, d.h[k]); return c > mx && c > d.e50[i]; }
   if (v.fam === 'dip') return c > o && 100 * (c / d.c[i - 24] - 1) <= -v.p.X;
@@ -142,6 +155,13 @@ function learn(rowsBySym, v26recs, opt) {
   // same window on every device: indicators start 7 days before the fixed start, whatever extra history a device has
   const from0 = (opt.anchor || P.anchor) - 4 * DAY;
   const D = new Map(); for (const [s, rows0] of rowsBySym) { const rows = rows0 ? rows0.filter(r => r[0] >= from0) : []; if (rows.length > 200) D.set(s, prep(rows)); }
+  const DV = opt.deriv && opt.deriv.c ? opt.deriv : null;
+  if (DV) for (const [s, d] of D) {                      // futures positioning known at the close of the candle (never after)
+    const a = DV.c[s]; if (!a) continue;
+    d.dv = t => { const k = Math.floor((t + HOUR - DV.t0) / DV.step); if (k < 0 || k >= DV.n) return null;
+      return { oi4: a[0][k], oi24: a[1][k], ls: a[2][k], tk: a[3][k], prem: a[4][k] }; };
+  }
+  const dctx = (sym, t) => { const d = D.get(sym), x = d && d.dv ? d.dv(t) : null; if (!x || x.prem == null || x.oi24 == null) return -1; return (x.prem < 0 ? 1 : 0) | (x.oi24 > 0 ? 2 : 0); };
   const allT = new Set(); for (const d of D.values()) for (let i = 0; i < d.n; i++) allT.add(d.t[i]);
   const T = [...allT].sort((a, b) => a - b);
   if (T.length < 300) return { ok: false, why: 'not enough candles yet' };
@@ -161,7 +181,7 @@ function learn(rowsBySym, v26recs, opt) {
         last = i;
         const out = {};
         for (const pl of ['X1', 'X2', 'X3']) out[pl] = simFamily(d, i, v, pl);
-        cands.push({ t: d.t[i], sym, vid: v.id, fam: v.fam, out, done: !Object.values(out).some(o => o.open), reg: REG.get(d.t[i]) || 0, px: d.c[i], riskFrac: Math.min(8, Math.max(1, v.m * d.atr[i])) / 100 });
+        cands.push({ t: d.t[i], sym, vid: v.id, fam: v.fam, out, done: !Object.values(out).some(o => o.open), reg: REG.get(d.t[i]) || 0, dc: dctx(sym, d.t[i]), px: d.c[i], riskFrac: Math.min(8, Math.max(1, v.m * d.atr[i])) / 100 });
       }
     }
   }
@@ -184,7 +204,7 @@ function learn(rowsBySym, v26recs, opt) {
     if (ei == null) continue;                          // limit order never filled: no trade (decided at fill time)
     const tf = d.t[ei];                                 // the council decides when E1 is touched, knowing only the past
     if (!out) continue;
-    cands.push({ t: tf, alertT: t, sym: r.sym, vid: id, fam: 'v26', alert: !!r.alert, strength: r.strength, out, done: !Object.values(out).some(o => o.open), reg: REG.get(tf) || 0, px: r.e1,
+    cands.push({ t: tf, alertT: t, sym: r.sym, vid: id, fam: 'v26', alert: !!r.alert, strength: r.strength, out, done: !Object.values(out).some(o => o.open), reg: REG.get(tf) || 0, dc: dctx(r.sym, tf), px: r.e1,
       e1: r.e1, e2: r.e2, sl: r.sl, entry_t: ei != null ? d.t[ei] : null, name: r.name });
     nV++;
   }
@@ -209,7 +229,7 @@ function learn(rowsBySym, v26recs, opt) {
 
   function learnFrom(c) {
     const wt = wOf(c.t);
-    for (const pl of planList(c.fam)) { const o = c.out[pl]; add(sget(c.vid + '|' + pl), o.r, wt); add(sget(c.vid + '|' + pl + '|' + c.reg), o.r, wt); if (c.fam !== 'v26') add(sget(c.fam + '|' + pl + '|' + c.reg), o.r, wt); }
+    for (const pl of planList(c.fam)) { const o = c.out[pl]; add(sget(c.vid + '|' + pl), o.r, wt); add(sget(c.vid + '|' + pl + '|' + c.reg), o.r, wt); if (c.fam !== 'v26') add(sget(c.fam + '|' + pl + '|' + c.reg), o.r, wt); if (c.dc >= 0) add(sget(c.vid + '|' + pl + '|d' + c.dc), o.r, wt); }
     if (c.fam === 'v26') for (const pl of planList('v26')) add(sget('v26all|' + pl), c.out[pl].r, wt);
     if (c.votes) {                                      // judge learns which member was right
       const r = c.out[c.plan || defPlan(c.fam)].r;
@@ -282,6 +302,7 @@ function learn(rowsBySym, v26recs, opt) {
       const v = variants.get(c.vid); const bp = bestPlan(v), s = bp.s;
       const rg = rd(ST.get(c.vid + '|' + bp.pl + '|' + c.reg)), fr = c.fam === 'v26' ? rd(ST.get('v26all|' + bp.pl)) : rd(ST.get(c.fam + '|' + bp.pl + '|' + c.reg));
       const warm = s.ne < P.trustN;
+      const dg = c.dc >= 0 ? rd(ST.get(c.vid + '|' + bp.pl + '|d' + c.dc)) : null;
       const votes = {
         observer: rg.ne >= P.regimeN ? (rg.m > 0 ? 1 : -1) : (fr.ne >= P.regimeN ? (fr.m > 0 ? 1 : -1) : 0),
         expert: s.ne >= 5 ? (s.m > 0 ? 1 : -1) : (c.fam === 'v26' && c.alert ? 1 : 0),
@@ -300,18 +321,19 @@ function learn(rowsBySym, v26recs, opt) {
       if (!(score > 0) && !(warm && c.fam === 'v26' && c.alert && score >= 0)) why.push('الطاولة رفضت');
       if (!warm && votes.critic < 0) why.push('الناقد رفض: الربح مش مثبت كفاية');
       if (votes.observer < 0 && !(warm && c.fam === 'v26' && c.alert)) why.push('مراقب السوق رفض: هالقاعدة بتخسر بهيك سوق');
+      if (dg && dg.ne >= P.regimeN && dg.m < 0 && !warm) why.push('مراقب العقود رفض: هالقاعدة بتخسر بهيك وضع تمويل وعقود');
       if (t < pausedUntil) why.push('كابح الطوارئ شغّال');
       if (dayStopped) why.push('وصل حد الخسارة اليومي');
       if (open.length >= P.seats) why.push('المقاعد مليانة');
       if (openRisk() + riskPct > P.totalRisk) why.push('مخاطرة الحساب المفتوحة وصلت السقف');
       if (open.some(o => o.sym === c.sym)) why.push('في صفقة مفتوحة على نفس العملة');
       if ((lossCool.get(c.sym) || 0) > t) why.push('خسارة قريبة على هالعملة');
-      const o = c.out[bp.pl]; const riskUsd = eq * riskPct / 100, notional = riskUsd / o.riskFrac;
-      if (notional > eq * P.perTradeCap / 100) { riskPct *= eq * P.perTradeCap / 100 / notional; }
-      const riskUsd2 = eq * riskPct / 100, notional2 = riskUsd2 / o.riskFrac;
+      const o = c.out[bp.pl]; const riskUsd = P.start * riskPct / 100, notional = riskUsd / o.riskFrac;   // fixed $1000: profits are not reinvested
+      if (notional > P.start * P.perTradeCap / 100) { riskPct *= P.start * P.perTradeCap / 100 / notional; }
+      const riskUsd2 = P.start * riskPct / 100, notional2 = riskUsd2 / o.riskFrac;
       if (notional2 < P.minNotional) why.push('المبلغ أصغر من الحد الأدنى');
       const note = noteOf(c, v, bp, s, rg, votes, riskPct, notional2, warm);
-      if (c.fam === 'v26' && c.alert) { const bo = c.out.S1b; const ru = base * 0.01; baseOpen.push({ x: bo.x, usd: bo.r * ru }); }
+      if (c.fam === 'v26' && c.alert) { const bo = c.out.S1b; const ru = P.start * 0.01; baseOpen.push({ x: bo.x, usd: bo.r * ru }); }
       const final = !why.length;
       decisions.push({ t, sym: c.sym, v: vDesc(v), take: final, why: final ? '' : why.join(' · '), r: +o.r.toFixed(2), plan: bp.pl });
       if (!final) continue;
@@ -349,7 +371,7 @@ function learn(rowsBySym, v26recs, opt) {
   rules.sort((a, b) => rk(b) - rk(a));   // ranked by the study period only, so the hidden-month column stays an honest check
   const closed = trades.filter(x => x.closed);
   return {
-    ok: true, byFam: cands.reduce((m, c) => (m[c.fam] = (m[c.fam] || 0) + 1, m), {}), sig: [...D.keys()].sort().map(k => D.get(k).n).reduce((a, b) => a + b, 0), from: tStart, to: tEnd, ms: Date.now() - t0, coins: D.size, cands: cands.length, v26: nV, variants: variants.size,
+    ok: true, deriv: !!DV, derivCoins: DV ? Object.keys(DV.c).length : 0, days: (tEnd - tStart) / DAY, byFam: cands.reduce((m, c) => (m[c.fam] = (m[c.fam] || 0) + 1, m), {}), sig: [...D.keys()].sort().map(k => D.get(k).n).reduce((a, b) => a + b, 0), from: tStart, to: tEnd, ms: Date.now() - t0, coins: D.size, cands: cands.length, v26: nV, variants: variants.size,
     eq: +eq.toFixed(2), unreal: +unreal.toFixed(2), start: P.start, peak: +peak.toFixed(2), curve, base: +base.toFixed(2),
     btcHold: btc0 ? +(P.start * btc.c[btc.n - 1] / btc0).toFixed(2) : null,
     trades: trades.slice(-150).reverse().map(x => ({ t: x.t, sym: x.sym, v: x.v, plan: x.planAr, riskPct: x.riskPct, notional: +x.notional.toFixed(0),
@@ -367,6 +389,7 @@ function noteOf(c, v, bp, s, rg, votes, riskPct, notional, warm) {
   const y = x => x > 0 ? '✅' : x < 0 ? '❌' : '➖';
   return [
     `🔭 مراقب السوق ${y(votes.observer)}: ${REG_AR(c.reg)}${rg.ne >= P.regimeN ? ` — هالقاعدة بهيك سوق ${rg.m > 0 ? '+' : ''}${rg.m.toFixed(2)}R` : ' — خبرة قليلة بهالمود'}`,
+    `📊 العقود: ${c.dc < 0 ? 'ما في بيانات عقود لهالعملة' : (c.dc & 1 ? 'التمويل سالب (الشورتات بيدفعوا)' : 'التمويل موجب (اللونجات بيدفعوا)') + ' · ' + (c.dc & 2 ? 'العقود المفتوحة طالعة' : 'العقود المفتوحة نازلة')}`,
     `📈 خبير التداول ${y(votes.expert)}: أفضل خروج "${PLAN_AR[bp.pl.slice(0, 2)]}"${c.fam === 'v26' ? (bp.pl.endsWith('b') ? '، مع تعزيز عند E2' : '، بدون تعزيز عند E2') : ''}`,
     `🧮 الإحصائي ${y(votes.statistician)}: متوسط ${s.m > 0 ? '+' : ''}${s.m.toFixed(2)}R على ${s.ne.toFixed(0)} صفقة، نجاح ${(100 * s.wr).toFixed(0)}%`,
     `🧐 الناقد ${y(votes.critic)}: أسوأ تقدير معقول ${s.lb > 0 ? '+' : ''}${s.lb.toFixed(2)}R${warm ? ' — لسا ما وثقت فيها كفاية' : ''}`,
@@ -374,7 +397,7 @@ function noteOf(c, v, bp, s, rg, votes, riskPct, notional, warm) {
     `🧾 المحاسب ${y(votes.accountant)}: الأرقام بعد العمولة والانزلاق`,
   ].join('\n');
 }
-const LEARNER = { learn, params: P, version: 'learner-1' };
+const LEARNER = { learn, params: P, version: 'learner-2', _x: { prep, simFamily, detect } };
 if (typeof module !== 'undefined' && module.exports) module.exports = LEARNER;
 else root.HSLEARN = LEARNER;
 })(typeof self !== 'undefined' ? self : this);

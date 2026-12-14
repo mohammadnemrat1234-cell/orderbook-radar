@@ -2,7 +2,7 @@
  * Fetches real Binance Spot candles for the permitted coins, keeps them in IndexedDB on this device
  * (so history accumulates visit after visit), runs the V26 engine exactly like the Telegram bot,
  * and replays the bot's decisions to measure real outcomes. Nothing here is simulated. */
-importScripts('engine.js?v=11', 'learner.js?v=7');
+importScripts('engine.js?v=11', 'learner.js?v=8');
 const H = self.HSI;
 const API = 'https://data-api.binance.vision/api/v3';
 const TF_MS = { '5m': 3e5, '15m': 9e5, '30m': 18e5, '1h': 36e5, '2h': 72e5, '4h': 144e5, '1d': 864e5 };
@@ -11,10 +11,17 @@ const store = new Map();                  // sym -> [[openTime, o, h, l, c, v], 
 const MAX_KEEP = 4000;                    // up to ~166 days of 1h history per coin on this device
 const REPLAY_MAX = 1440;                  // replay at most the last 60 days (keeps phones fast)
 let busy = false, deepenRequested = 0, btcRet = new Map(), learnDeepened = false;
-function runLearner(recs) {
+let derivData = null, derivAt = 0;
+async function getDeriv() {                 // futures positioning, rebuilt daily on GitHub from Binance's public archive
+  if (derivData && Date.now() - derivAt < 6 * 36e5) return derivData;
+  try { const r = await fetch('../data/deriv.json?d=' + new Date().toISOString().slice(0, 13)); if (r.ok) { derivData = await r.json(); derivAt = Date.now(); } } catch (e) {}
+  return derivData;
+}
+async function runLearner(recs) {
   post('phase', { phase: 'learn' });
+  const deriv = await getDeriv();
   try {
-    const t0 = performance.now(), res = self.HSLEARN.learn(store, recs);
+    const t0 = performance.now(), res = self.HSLEARN.learn(store, recs, { deriv });
     if (res.ok) log('sys', `learner: ${res.cands} opportunities studied · ${res.nTrades} trades · balance $${res.eq} · ${((performance.now() - t0) / 1000).toFixed(1)}s`);
     post('learn', res);
   } catch (e) { log('err', 'learner failed: ' + e.message); post('learn', { ok: false, why: e.message }); }
@@ -260,7 +267,7 @@ async function cycle(reason) {
       if (n % 4 === 0) await sleep(0);
     }
     post('replayDone', { ms: Math.round(performance.now() - t0), at: now() });
-    if (TF === '1h' && self.HSLEARN) { runLearner(allRecs); post('phase', { phase: 'idle' }); }
+    if (TF === '1h' && self.HSLEARN) { await runLearner(allRecs); post('phase', { phase: 'idle' }); }
   } catch (e) { log('err', 'cycle failed: ' + e.message); }
   busy = false;
 }
