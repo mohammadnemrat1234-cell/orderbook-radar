@@ -467,7 +467,7 @@ HS.boot = async function () {
   const sp = Q.get('s'); if (sp) { S.focus = sp.toUpperCase(); S.userFocus = true; }
   // the scanner (V26 engine) runs in a worker so the page stays smooth
   await loadSettings();
-  W = new Worker('assets/worker.js?v=12');
+  W = new Worker('assets/worker.js?v=13');
   W.onmessage = e => onWorker(e.data);
   W.onerror = e => HS.log('err', 'worker error: ' + (e.message || e));
   window.addEventListener('hashchange', route);

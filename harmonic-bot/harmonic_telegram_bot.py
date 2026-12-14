@@ -1349,30 +1349,111 @@ def apex_step(tr, minutes, price, now_ms):
         return 'send'
     return None
 
+# ---------------- Paper bot 2 (Suhaib's trade management) ----------------
+PAPER_USDT = 100          # per signal: half at entry 1, half at entry 2
+PAPER_FEE = 0.1           # % per side
+SELL_PLAN = {1: 0.50, 3: 0.25, 5: 0.25}   # share of the position sold at TP1 / TP3 / TP5
+
+def pm_stop(tr):
+    """Current stop: (price, touch?). Original SL needs a candle CLOSE; moved stops only a touch."""
+    k, T = tr['best_tp'], tr['targets']
+    if k >= 3: return T[k - 3], True
+    if k >= 1: return tr['e1'], True
+    if tr['e2_hit'] and tr['e1t']: return tr['e2'], True
+    return tr['sl'], False
+
+def pm_sell(tr, frac, px):
+    q = min(tr['qty'] * frac, tr['left'])
+    tr['left'] -= q; tr['proceeds'] += q * px * (1 - PAPER_FEE / 100)
+
+def pm_close(tr, px, cls, why, ev):
+    if tr['left'] > 1e-12: pm_sell(tr, 1.0, px)
+    tr['left'] = 0; tr['state'] = 'done'; tr['reason'] = why
+    tr['cls'] = cls; tr['net'] = 100 * (tr['proceeds'] - tr['cost']) / tr['cost']
+    ev.append(('close', None))
+
+def pm_bar(tr, hi, lo, close, ev):
+    """One bar after entry 1. close=None when this bar is not the close of a signal-timeframe candle."""
+    T = tr['targets']
+    if not tr['e2_hit'] and tr['best_tp'] == 0 and lo <= tr['e2']:
+        tr['e2_hit'] = True; q2 = PAPER_USDT / 2 / tr['e2']
+        tr['qty'] += q2; tr['left'] += q2; tr['cost'] += PAPER_USDT / 2 * (1 + PAPER_FEE / 100); ev.append(('e2', None))
+    stop, touch = pm_stop(tr)
+    if touch and lo <= stop:
+        if tr['best_tp'] >= 1: pm_close(tr, stop, 'win', 'moved stop touched', ev)
+        else: pm_close(tr, stop, 'even', 'back to entry 2 after Entry 1 Target', ev)
+        return
+    if not touch and close is not None and close <= stop:
+        pm_close(tr, close, 'loss', 'candle closed below original SL', ev); return
+    if tr['e2_hit'] and not tr['e1t'] and tr['best_tp'] == 0 and hi >= tr['e1']:
+        tr['e1t'] = True; ev.append(('e1t', None))
+    while tr['best_tp'] < 7 and hi >= T[tr['best_tp']]:
+        tr['best_tp'] += 1; k = tr['best_tp']
+        if k in SELL_PLAN: pm_sell(tr, SELL_PLAN[k], T[k - 1])
+        ev.append(('tp', k))
+        if tr['left'] <= 1e-9 * tr['qty'] or k == 7:
+            pm_close(tr, T[k - 1], 'win', f'TP{k} — position fully sold', ev); return
+
 def trade_events(tr, minutes, price):
-    """After entry 1: queue channel replies for entry 2, every target and the stop. Ends at T7 or SL."""
+    """After entry 1 (1m candles): channel replies + paper bot 2 management, until the trade closes."""
     ev = tr.setdefault('events', [])
+    if 'qty' not in tr:                                   # entry 1 just filled
+        q1 = PAPER_USDT / 2 / tr['e1']
+        tr.update(qty=q1, left=q1, cost=PAPER_USDT / 2 * (1 + PAPER_FEE / 100), proceeds=0.0, e1t=False)
+    tfm = TF_MS.get(tr['tf'], 3_600_000); closes = tr.get('_closes', {})
     for st, hi, lo in minutes:
-        if st < tr['e1_min']: continue
-        if not tr['e2_hit'] and lo <= tr['e2']: tr['e2_hit'] = True; ev.append(('e2', None))
-        if lo <= tr['sl']:
-            ev.append(('sl', None)); tr['state'] = 'done'; tr['reason'] = 'stop loss'; return 'events'
-        if st > tr['e1_min']:                        # targets only after the entry minute
-            while tr['best_tp'] < 7 and hi >= tr['targets'][tr['best_tp']]:
-                tr['best_tp'] += 1; ev.append(('tp', tr['best_tp']))
-            if tr['best_tp'] >= 7: tr['state'] = 'done'; tr['reason'] = 'T7 reached'; return 'events'
+        if st < tr['e1_min'] or st <= tr.get('pm_last', -1): continue
+        tf_close = closes.get(st) if (st + 60_000) % tfm == 0 else None
+        if st == tr['e1_min']:                           # entry minute: E2 / stop only, no targets
+            hi = min(hi, tr['e1'])
+        if st not in closes and st + 60_000 > int(time.time() * 1000):
+            # forming minute: touches count now, a close does not
+            pm_bar(tr, hi, lo, None, ev)
+            if tr['state'] == 'done': return 'events'
+            break
+        pm_bar(tr, hi, lo, tf_close, ev); tr['pm_last'] = st
+        if tr['state'] == 'done': return 'events'
     return 'events' if ev else None
 
 def event_text(tr, kind, k):
     tick = tr['tick']; E1 = tr['e1']; avg = (tr['e1'] + tr['e2']) / 2 if tr.get('e2_hit') else E1
     head = f'{tr["sym"][:-4]}/USDT | {tr["tf"]} | {tr["name"]}'
     if kind == 'e1': return f'✅ تم تفعيل الدخول 1 عند {clean_price(E1, tick)}\n{head}'
-    if kind == 'e2': return f'✅ تم تفعيل الدخول 2 عند {clean_price(tr["e2"], tick)}\n{head}'
+    if kind == 'e2': return f'✅ تم تفعيل الدخول 2 عند {clean_price(tr["e2"], tick)} — المتوسط الآن {clean_price(avg, tick)}\n{head}'
+    if kind == 'e1t': return f'🔁 تحقق هدف الدخول 1 (Entry 1 Target) — الستوب إلى الدخول 2 ({clean_price(tr["e2"], tick)})\n{head}'
     if kind == 'tp':
-        T = tr['targets'][k - 1]
-        return (f'🎯 تحقق الهدف {k}: {clean_price(T, tick)} (+{(T / E1 - 1) * 100:.2f}% من الدخول 1'
-                + (f'، +{(T / avg - 1) * 100:.2f}% من المتوسط' if tr.get('e2_hit') else '') + f')\n{head}')
-    return f'🛑 ضرب الستوب {clean_price(tr["sl"], tick)} ({(tr["sl"] / avg - 1) * 100:.2f}%)\n{head}'
+        T = tr['targets'][k - 1]; st, _ = pm_stop(tr)
+        sold = f' — بيع {int(SELL_PLAN[k] * 100)}%' if k in SELL_PLAN else ''
+        return (f'🎯 تحقق الهدف {k}: {clean_price(T, tick)} (+{(T / avg - 1) * 100:.2f}%){sold}\n'
+                f'الستوب الآن: {clean_price(st, tick)}\n{head}')
+    icon = {'win': '🟢 ناجحة', 'loss': '🔴 خاسرة', 'even': '⚪ متعادلة'}[tr['cls']]
+    why = {'win': 'تحقق هدف ثم العودة لمستوى التأمين' if tr['left'] == 0 and tr['best_tp'] < 5 else 'تم بيع كامل الكمية عند الأهداف',
+           'loss': 'إغلاق شمعة تحت وقف الخسارة الأصلي', 'even': 'تحقق الدخولان ثم هدف الدخول 1 ثم العودة للدخول 2'}[tr['cls']]
+    if tr['cls'] == 'win' and tr['reason'] == 'moved stop touched': why = 'تحقق هدف ثم العودة لمستوى التأمين'
+    return (f'🏁 أُغلقت الصفقة: {icon}\n{why}\nأعلى هدف: {tr["best_tp"]} | النتيجة الورقية: {tr["net"]:+.2f}% بعد العمولة '
+            f'({PAPER_USDT * tr["net"] / 100 * (1 if tr["e2_hit"] else 0.5):+.2f}$)\n{head}')
+
+def paper_record(state, tr):
+    with LOCK:
+        state.setdefault('paper', []).append({'sym': tr['sym'], 'tf': tr['tf'], 'name': tr['name'], 'cls': tr['cls'],
+            'net': round(tr['net'], 3), 'usd': round(PAPER_USDT * tr['net'] / 100 * (1 if tr['e2_hit'] else 0.5), 3),
+            'best': tr['best_tp'], 'ms': int(time.time() * 1000)})
+        state['paper'] = state['paper'][-2000:]
+
+def daily_report(state):
+    """Once a day (after midnight Jordan time): yesterday's closed paper trades -> channel."""
+    today = datetime.now(TZ_JO).strftime('%Y-%m-%d')
+    if state.get('report_day') == today: return
+    if state.get('report_day') is None: state['report_day'] = today; return
+    y = (datetime.now(TZ_JO) - timedelta(days=1)).strftime('%Y-%m-%d')
+    rows = [p for p in state.get('paper', []) if datetime.fromtimestamp(p['ms'] / 1000, TZ_JO).strftime('%Y-%m-%d') == y]
+    allr = state.get('paper', [])
+    w = sum(p['cls'] == 'win' for p in rows); l = sum(p['cls'] == 'loss' for p in rows); e = sum(p['cls'] == 'even' for p in rows)
+    usd = sum(p['usd'] for p in rows); tot = sum(p['usd'] for p in allr)
+    lines = [f'📊 التقرير اليومي — {y}', f'صفقات مغلقة: {len(rows)} | 🟢 {w} | 🔴 {l} | ⚪ {e}',
+             f'نتيجة اليوم: {usd:+.2f}$ (حساب ورقي 1000$ — 100$ لكل إشارة)', f'الإجمالي منذ البداية: {tot:+.2f}$ من {len(allr)} صفقة', '']
+    lines += [f'{ {"win": "🟢", "loss": "🔴", "even": "⚪"}[p["cls"]] } {p["sym"][:-4]} {p["tf"]} {p["name"]}: {p["net"]:+.2f}%' for p in rows[-25:]]
+    if tg_send('\n'.join(lines), silent=True): state['report_day'] = today
 
 def monitor_once(state):
     with LOCK:
@@ -1400,6 +1481,7 @@ def monitor_once(state):
                     log_track('cancel', tr, 'C broken before entry')
                 for kind, k in tr.pop('events', []):
                     tg_send(event_text(tr, kind, k), reply_to=tr.get('prospective_msg'))
+                    if kind == 'close': paper_record(state, tr)
                     log(f'TRADE EVENT {kind}{k or ""}: {tr["sym"]} {tr["tf"]} {tr["name"]}')
                 if act == 'send':
                     mid = tg_send(apex_message(tr, now_ms), buttons_for(tr, 'a'), reply_to=tr['apex_first'])
@@ -1422,7 +1504,7 @@ def monitor_once(state):
 
 def monitor_loop(state):
     while True:
-        try: refresh_remote_settings(); monitor_once(state)
+        try: refresh_remote_settings(); monitor_once(state); daily_report(state)
         except Exception as e: log(f'monitor error: {e}')
         time.sleep(POLL_SEC)
 

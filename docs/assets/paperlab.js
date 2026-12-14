@@ -56,6 +56,10 @@ function paperMount(el) {
     <section class="panel" style="margin-bottom:12px"><div class="ph"><span class="n">02</span><span class="t">OPEN POSITIONS</span><span class="ar">صفقات مفتوحة — تقييم حي</span></div><div class="scroll" id="ppOpen"></div></section>
     <section class="panel" style="margin-bottom:12px"><div class="ph"><span class="n">03</span><span class="t">PENDING ORDERS</span><span class="ar">أوامر بانتظار الدخول</span></div><div class="scroll" id="ppWait"></div></section>
     <section class="panel" style="margin-bottom:12px"><div class="ph"><span class="n">04</span><span class="t">CLOSED TRADES</span><span class="ar">صفقات مغلقة</span></div><div class="scroll" id="ppClosed"></div></section>
+    <div class="simple" style="max-width:none"><div class="card"><h1>🤖 البوت الورقي 2 — إدارة صهيب</h1>
+      <div class="lead">نفس الإشارات، بإدارة مختلفة: بيع <b>50%</b> عند الهدف 1، و<b>25%</b> عند الهدف 3، و<b>25%</b> عند الهدف 5. الستوب الأصلي <b>بإغلاق شمعة</b> تحته؛ الستوب المتحرك <b>باللمس</b> (الهدف 1 و2 ← الدخول 1، الهدف 3 ← الهدف 1، الهدف 4 ← الهدف 2...). عند تفعيل الدخولين: الوصول للدخول 1 (Entry 1 Target) يرفع الستوب للدخول 2، والعودة له = ⚪ متعادلة. نفس الحساب: $1,000 و$100 لكل إشارة وعمولة 0.1%. هذه هي النتائج التي يرسلها بوت القناة.</div></div></div>
+    <div class="kgrid" id="pp2K"></div>
+    <section class="panel" style="margin-bottom:12px"><div class="ph"><span class="n">05</span><span class="t">BOT 2 · TRADES</span><span class="ar">صفقات البوت 2</span></div><div class="scroll" id="pp2T"></div></section>
     <div class="simple" style="max-width:none"><div class="card"><div class="eyebrow">🧱 عمق التاريخ</div>
       <div class="note">الشموع تُحفظ على جهازك وتتراكم مع كل زيارة، فيكبر سجل التداول الورقي تلقائياً مع الوقت. يمكنك أيضاً جلب تاريخ أقدم الآن (حتى 60 يوماً من الإعادة).</div>
       <button class="btn" id="deep" style="margin-top:10px">⏬ جلب تاريخ أقدم (+41 يوماً)</button></div></div>
@@ -86,6 +90,15 @@ function paperSlow(force) {
   $('#ppClosed').innerHTML = tbl([['coin'], ['pattern'], ['signal'], ['closed'], ['result'], ['net', 'r'], ['P&L', 'r']],
     B.closed.slice().reverse().map(t => `<tr><td>${sym(t)}</td><td>${esc(t.name)} · ${t.strength}/6</td><td class="mono">${fmtD(t.t)} ${fmtT(t.t)}</td><td class="mono">${fmtD(t.exit_t)} ${fmtT(t.exit_t)}</td><td class="mut">${esc(t.status)}</td><td class="r mono ${t.net >= 0 ? 'up' : 'dn'}">${pc(t.net)}</td><td class="r mono ${t.pnl >= 0 ? 'up' : 'dn'}">${t.pnl >= 0 ? '+' : ''}$${t.pnl.toFixed(2)}</td></tr>`));
   drawEq(B.curve);
+  const t2 = B.al.filter(r => r.m2), c2 = t2.filter(r => r.m2.cls !== 'open');
+  const n = k => c2.filter(r => r.m2.cls === k).length, usd2 = c2.reduce((a, r) => a + r.m2.usd, 0), un2 = t2.filter(r => r.m2.cls === 'open').reduce((a, r) => a + r.m2.usd, 0);
+  const avg2 = c2.length ? c2.reduce((a, r) => a + r.m2.net, 0) / c2.length : null;
+  $('#pp2K').innerHTML = kpi('BALANCE', `$${(START + usd2).toFixed(2)}`, 'realized') + kpi('NET P&L', `<span class="${usd2 >= 0 ? 'up' : 'dn'}">${usd2 >= 0 ? '+' : ''}$${usd2.toFixed(2)}</span>`, `open: ${un2 >= 0 ? '+' : ''}$${un2.toFixed(2)}`) +
+    kpi('🟢 / 🔴 / ⚪', `${n('win')} / ${n('loss')} / ${n('even')}`, `${c2.length} closed · ${t2.length - c2.length} open`) +
+    kpi('AVG CLOSED TRADE', avg2 != null ? `<span class="${avg2 >= 0 ? 'up' : 'dn'}">${pc(avg2)}</span>` : '—', 'after fees');
+  const ic = { win: '🟢', loss: '🔴', even: '⚪', open: '⏳' };
+  $('#pp2T').innerHTML = tbl([['coin'], ['pattern'], ['signal'], ['result'], ['best TP', 'r'], ['net', 'r'], ['P&L', 'r']],
+    t2.slice().reverse().map(r => `<tr><td>${sym(r)}</td><td>${esc(r.name)} · ${r.strength}/6</td><td class="mono">${fmtD(r.t)} ${fmtT(r.t)}</td><td>${ic[r.m2.cls]}${r.m2.exit_t ? ` <span class="mono mut">${fmtD(r.m2.exit_t)} ${fmtT(r.m2.exit_t)}</span>` : ''}</td><td class="r mono">${r.m2.best}</td><td class="r mono ${r.m2.net >= 0 ? 'up' : 'dn'}">${pc(r.m2.net)}</td><td class="r mono ${r.m2.usd >= 0 ? 'up' : 'dn'}">${r.m2.usd >= 0 ? '+' : ''}$${r.m2.usd.toFixed(2)}</td></tr>`));
 }
 function drawEq(curve) {
   if (!cvEq) return;

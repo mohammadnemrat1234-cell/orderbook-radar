@@ -127,6 +127,36 @@ function scanCoin(sym) {
   return { sym, recs, ms: Math.round(performance.now() - t0), lastTime: Number(cand[last].timestamp), lastClose: cand[last].close };
 }
 
+
+/* ---------- paper bot 2: Suhaib's trade management (same rules as the Telegram bot) ----------
+ * 50% sold at TP1, 25% at TP3, 25% at TP5. Original SL needs a candle CLOSE below it; moved stops a touch.
+ * TP1/TP2 -> stop E1, TP k>=3 -> stop T(k-2). Both entries: Entry 1 Target -> stop E2 (back to E2 = even). */
+const PM_USDT = 100, PM_FEE = 0.1, PM_SELL = { 1: 0.5, 3: 0.25, 5: 0.25 };
+function pmSim(cs, r) {
+  if (r.entry_bar == null) return null;
+  const T = r.targets, m = { e2: false, e1t: false, best: 0, qty: PM_USDT / 2 / r.e1, cost: PM_USDT / 2 * (1 + PM_FEE / 100), proceeds: 0 };
+  m.left = m.qty;
+  const sell = (f, px) => { const q = Math.min(m.qty * f, m.left); m.left -= q; m.proceeds += q * px * (1 - PM_FEE / 100); };
+  const close = (px, cls, k) => { if (m.left > 1e-12) sell(1, px); m.left = 0; m.cls = cls; m.exit_t = Number(cs[k].timestamp); };
+  const stop = () => m.best >= 3 ? [T[m.best - 3], true] : m.best >= 1 ? [r.e1, true] : (m.e2 && m.e1t) ? [r.e2, true] : [r.sl, false];
+  for (let k = r.entry_bar; k < cs.length && !m.cls; k++) {
+    const c = cs[k]; let hi = c.high; const lo = c.low;
+    if (k === r.entry_bar) hi = Math.min(hi, r.e1);            // entry bar: no targets
+    if (!m.e2 && m.best === 0 && lo <= r.e2) { m.e2 = true; const q2 = PM_USDT / 2 / r.e2; m.qty += q2; m.left += q2; m.cost += PM_USDT / 2 * (1 + PM_FEE / 100); }
+    const [sp, touch] = stop();
+    if (touch && lo <= sp) { close(sp, m.best >= 1 ? 'win' : 'even', k); break; }
+    if (!touch && c.close <= sp) { close(c.close, 'loss', k); break; }
+    if (m.e2 && !m.e1t && m.best === 0 && hi >= r.e1) m.e1t = true;
+    while (m.best < 7 && hi >= T[m.best]) {
+      m.best++; if (PM_SELL[m.best]) sell(PM_SELL[m.best], T[m.best - 1]);
+      if (m.left <= 1e-9 * m.qty || m.best === 7) { close(T[m.best - 1], 'win', k); break; }
+    }
+  }
+  const last = cs[cs.length - 1].close;
+  const value = m.proceeds + (m.cls ? 0 : m.left * last * (1 - PM_FEE / 100));
+  return { cls: m.cls || 'open', best: m.best, both: m.e2, net: 100 * (value - m.cost) / m.cost, usd: value - m.cost, exit_t: m.exit_t || null };
+}
+
 /* ---------- replay: the bot's past alerts on this coin and how they ended ---------- */
 function buildBtc() {
   const rows = store.get('BTCUSDT'); btcRet = new Map();
@@ -147,6 +177,7 @@ function replayCoin(sym) {
     r.exit_t = r.exit_bar != null ? Number(cs[r.exit_bar].timestamp) : null;
     r.x_t = r.xi != null ? Number(cs[r.xi].timestamp) : null; r.a_t = Number(cs[r.ai].timestamp);
     r.b_t = Number(cs[r.bi].timestamp); r.c_t = Number(cs[r.ci].timestamp);
+    if (r.alert) r.m2 = pmSim(cs, r);
   }
   return { sym, recs, ms: Math.round(performance.now() - t0), from: Number(cs[799].timestamp), to: Number(cs[cs.length - 1].timestamp), bars: cs.length - 799 };
 }
