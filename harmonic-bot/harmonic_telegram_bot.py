@@ -1196,6 +1196,13 @@ def prospective_message(info, r):
               f'🇮🇶 العراق: {t_in(ms, TZ_IQ):%H:%M}', '']
     if up:
         lines += [f'⬆️ وقت ارتفاع القوة: 🇯🇴 {t_in(up, TZ_JO):%H:%M} | 🇪🇬 {t_in(up, TZ_EG):%H:%M} | 🇮🇶 {t_in(up, TZ_IQ):%H:%M}', '']
+    bl = info.get('bolt')
+    if bl:
+        lines += ['⚡️ Lightning Bolt — الدخول مرتبط بالوقت:',
+                  f'• المنطقة الأساسية (الدخول 1 أعلاه) تُفعَّل فقط من 🇯🇴 {t_in(bl["d_ms"], TZ_JO):%m-%d %H:%M} حتى {t_in(bl["end_ms"], TZ_JO):%m-%d %H:%M}']
+        if bl.get('e1e') is not None:
+            lines += [f'• قبل ذلك الدخول فقط عبر PRZ 2: الدخول 1 {clean_price(bl["e1e"], tick)} | الدخول 2 {clean_price(bl["e2e"], tick)} | الستوب {clean_price(bl["sle"], tick)}']
+        lines += ['']
     lines += ['تنبيه آلي من المؤشر — ليس توصية مالية.']
     return '\n'.join(lines)
 
@@ -1273,6 +1280,13 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS):
                 'upgraded_ms': (int(cs[last].timestamp) + TF_MS[tf]) if upgraded else None,
                 'x': r['x'], 'a': r['a'], 'b': r['b'], 'c': r['c'],
                 'x_time': r['x_time'], 'a_time': r['a_time'], 'b_time': r['b_time'], 'c_time': r['c_time']}
+        if r.get('kind') == 7 and not r.get('hit') and r.get('fixed_d') is not None:
+            # Lightning Bolt (indicator rules): main PRZ only counts from D's bar to time_end;
+            # before D only the early PRZ 2 can trigger, and then levels/targets switch to it.
+            t0, tfm = int(cs[last].timestamp), TF_MS[tf]
+            info['bolt'] = {'d_ms': t0 + (r['fixed_d'] - last) * tfm, 'end_ms': t0 + (r['time_end'] - last + 1) * tfm,
+                            'p1': r['primary1'], 'p2': r['primary2'],
+                            'e1e': r.get('early1'), 'e2e': r.get('early2'), 'sle': r.get('early_sl')}
         mid = tg_send(prospective_message(info, r), buttons_for(info, 'p'))
         if not mid: continue
         sent += 1
@@ -1322,10 +1336,24 @@ def apex_step(tr, minutes, price, now_ms):
     e1 = tr['e1']; t_stop = tr['targets'][APEX_STOP_TARGET - 1]
     near = e1 * (1 + APEX_NEAR_PCT / 100)
     seen = [m for m in minutes if m[0] + 60_000 > tr['formed_close_ms']]      # only after the signal candle closed
-    hit = next((m for m in seen if m[2] <= e1), None)
-    if hit or price <= e1:
+    b = tr.get('bolt')
+    if b:
+        hit = None
+        for m in seen:
+            st, hi, lo = m
+            if b['e1e'] is not None and st < b['d_ms'] and lo <= b['e1e'] and hi >= b['e2e']:
+                tr.update(e1=b['e1e'], e2=b['e2e'], sl=b['sle'], targets=[b['p1']] + tr['targets'][:-1], early=True)
+                e1 = tr['e1']; hit = m; break
+            if b['d_ms'] <= st < b['end_ms'] and lo <= b['p1'] and hi >= b['p2']:
+                hit = m; break
+        if not hit and now_ms >= b['end_ms']:
+            tr['state'] = 'done'; tr['reason'] = 'Lightning Bolt time window ended without entry'; return None
+    else:
+        hit = next((m for m in seen if m[2] <= e1), None)
+        if not hit and price <= e1: hit = (now_ms // 60_000 * 60_000, price, price)
+    if hit:
         tr['state'] = 'intrade'; tr['reason'] = 'entry 1 reached (order filled)'
-        tr['e1_min'] = hit[0] if hit else (now_ms // 60_000) * 60_000
+        tr['e1_min'] = hit[0]
         tr['best_tp'] = 0; tr['e2_hit'] = False
         tr.setdefault('events', []).append(('e1', None))
         return trade_events(tr, [m for m in seen if m[0] >= tr['e1_min']], price)
@@ -1333,6 +1361,7 @@ def apex_step(tr, minutes, price, now_ms):
     if c and (any(hi > c for _, hi, _ in seen) or price > c):
         tr['state'] = 'done'; tr['reason'] = 'C broken before entry (pattern invalidated)'; return 'cancel'
     if tr['state'] == 'watch': return None             # APEX finished (T4), still watching for a C break
+    if b and now_ms < b['d_ms']: return None            # Lightning Bolt: main PRZ not active yet
     if any(hi >= t_stop for _, hi, _ in seen) or price >= t_stop:
         tr['state'] = 'watch'; tr['reason'] = f'T{APEX_STOP_TARGET} reached before entry'; return None
     # "back to T1": if T1 lies inside the +1% zone (common), use the first target clearly above it,
@@ -1418,6 +1447,9 @@ def trade_events(tr, minutes, price):
 def event_text(tr, kind, k):
     tick = tr['tick']; E1 = tr['e1']; avg = (tr['e1'] + tr['e2']) / 2 if tr.get('e2_hit') else E1
     head = f'{tr["sym"][:-4]}/USDT | {tr["tf"]} | {tr["name"]}'
+    if kind == 'e1' and tr.get('early'):
+        return (f'✅ تم تفعيل الدخول عبر PRZ 2 (المنطقة المبكرة قبل وقت D)\nالدخول 1: {clean_price(E1, tick)} | الدخول 2: {clean_price(tr["e2"], tick)} | '
+                f'الستوب: {clean_price(tr["sl"], tick)}\nالأهداف تبدأ من {clean_price(tr["targets"][0], tick)}\n{head}')
     if kind == 'e1': return f'✅ تم تفعيل الدخول 1 عند {clean_price(E1, tick)}\n{head}'
     if kind == 'e2': return f'✅ تم تفعيل الدخول 2 عند {clean_price(tr["e2"], tick)} — المتوسط الآن {clean_price(avg, tick)}\n{head}'
     if kind == 'e1t': return f'🔁 تحقق هدف الدخول 1 (Entry 1 Target) — الستوب إلى الدخول 2 ({clean_price(tr["e2"], tick)})\n{head}'
@@ -1672,6 +1704,8 @@ def trader_on_signal(info, state):
     if not (TRADING and TRADING_READY) or info['dir'] != 'Bullish': return
     if not TRADING_ON: tg_private(f'⏸ {info["sym"]}: إشارة جديدة لكن التداول موقوف من الموقع — لم يتم الدخول'); return
     sym = info['sym']
+    if info.get('bolt'):
+        tg_private(f'ℹ️ {sym}: نموذج Lightning Bolt — دخوله مرتبط بالوقت، لا يُتداول آلياً حالياً'); return
     with LOCK:
         trades = state.setdefault('trades', {})
         open_n = sum(1 for t in trades.values() if t['state'] != 'closed')
