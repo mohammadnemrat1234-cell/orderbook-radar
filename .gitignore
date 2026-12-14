@@ -6,3 +6,4 @@ __pycache__/
 *.log
 *.pid
 .deriv_raw/
+!docs/data/
