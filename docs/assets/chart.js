@@ -27,12 +27,13 @@ function make(cv) {
   const wrap = document.createElement('div'); wrap.className = 'lwwrap';
   wrap.style.height = cv.style.height || '360px';
   cv.parentNode.insertBefore(wrap, cv); wrap.appendChild(cv); cv.style.display = 'none';
-  const host = document.createElement('div'); host.className = 'lwhost'; wrap.appendChild(host);
-  const ov = document.createElement('canvas'); ov.className = 'lwov'; wrap.appendChild(ov);
-  const leg = document.createElement('div'); leg.className = 'lwleg'; wrap.appendChild(leg);
   const bar = document.createElement('div'); bar.className = 'lwbar';
+  const area = document.createElement('div'); area.className = 'lwarea'; wrap.appendChild(area);
+  const host = document.createElement('div'); host.className = 'lwhost'; area.appendChild(host);
+  const ov = document.createElement('canvas'); ov.className = 'lwov'; area.appendChild(ov);
+  const leg = document.createElement('div'); leg.className = 'lwleg'; wrap.insertBefore(leg, area);
   bar.innerHTML = '<button data-a="pat">ABCD</button><button data-a="ruler">📏</button><button data-a="reset">⟲</button><button data-a="full">⛶</button>';
-  wrap.appendChild(bar);
+  wrap.insertBefore(bar, area);
   const C = { cv, wrap, host, ov, leg, bar, sym: null, key: '', lvKey: '', lines: [], fitted: false, A: [],
     showP: ls.get('hs_pat') === '1', ruler: false, R: null, full: false, sig: '' };
   const chart = LW.createChart(host, {
@@ -66,8 +67,11 @@ function make(cv) {
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && C.full) setFull(C, false); });
   document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && C.full && C.fsApi) { C.fsApi = false; setFull(C, false); } });
   rulerInput(C); btns(C);
+  ['pointerdown', 'wheel', 'touchstart'].forEach(ev => host.addEventListener(ev, () => { C.userMoved = true; }, { passive: true }));
   const loop = () => {
     if (!wrap.isConnected) { C.dead = true; try { chart.remove(); } catch (e) {} return; }
+    const w = host.clientWidth;
+    if (w && w !== C.lastW) { C.lastW = w; if (!C.userMoved && C.A.length) resetView(C); }
     try { overlay(C); } catch (e) {}
     requestAnimationFrame(loop);
   };
@@ -105,7 +109,7 @@ function defaultRange(C) {
 function resetView(C) {
   C.chart.priceScale('right').applyOptions({ autoScale: true });
   if (C.A.length) C.chart.timeScale().setVisibleLogicalRange(defaultRange(C));
-  C.R = null;
+  C.R = null; C.userMoved = false;
 }
 function legend(C, d) {
   const A = C.A; if (!d) d = A.length ? { open: A[A.length - 1].o, high: A[A.length - 1].h, low: A[A.length - 1].l, close: A[A.length - 1].c } : null;
@@ -119,7 +123,7 @@ function update(C, o) {
   if (live && A.length && live.t > A[A.length - 1].t) A.push(Object.assign({ v: 0 }, live));
   else if (live && A.length && live.t === A[A.length - 1].t) A[A.length - 1] = Object.assign({}, A[A.length - 1], live);
   if (o.sym !== C.sym) {
-    C.sym = o.sym; C.key = ''; C.lvKey = ''; C.fitted = false; C.R = null;
+    C.sym = o.sym; C.userMoved = false; C.key = ''; C.lvKey = ''; C.fitted = false; C.R = null;
     const p = A.length ? A[A.length - 1].c : 1, d = decs(p, o.sym);
     C.s.applyOptions({ priceFormat: { type: 'price', precision: d, minMove: Math.pow(10, -d) } });
   }
@@ -130,7 +134,7 @@ function update(C, o) {
   const vol = k => ({ time: k.t / 1000, value: k.v || 0, color: k.c >= k.o ? 'rgba(34,197,94,.28)' : 'rgba(244,63,94,.28)' });
   if (key !== C.key) {
     C.key = key; C.s.setData(A.map(bar)); C.v.setData(A.map(vol));
-    if (!C.fitted) { C.fitted = true; C.chart.timeScale().setVisibleLogicalRange(defaultRange(C)); }
+    if (!C.fitted) { C.fitted = true; resetView(C); }
     legend(C, null);
   } else { const k = A[A.length - 1]; C.s.update(bar(k)); }
   levels(C, o.levels, o.best || 0);
@@ -143,7 +147,8 @@ function levels(C, lv, best) {
   for (const l of C.lines) C.s.removePriceLine(l); C.lines = [];
   if (!lv) return;
   const avg = (lv.e1 + lv.e2) / 2, two = Math.abs(lv.e1 - lv.e2) / lv.e1 > 1e-6;
-  const add = (price, color, style, w, title) => C.lines.push(C.s.createPriceLine({ price, color, lineStyle: style, lineWidth: w, axisLabelVisible: true, title }));
+  C.labels = [];
+  const add = (price, color, style, w, title) => { C.labels.push({ price, color, title }); C.lines.push(C.s.createPriceLine({ price, color, lineStyle: style, lineWidth: w, axisLabelVisible: true, title: '' })); };
   lv.targets.forEach((t, i) => {
     const hit = i + 1 <= best;
     add(t, i < 4 ? 'rgba(74,222,128,.85)' : 'rgba(74,222,128,.5)', LW.LineStyle.Dashed, 1,
@@ -152,7 +157,7 @@ function levels(C, lv, best) {
   add(lv.e1, '#f5b942', LW.LineStyle.Solid, 2, 'E1');
   if (two) {
     add(lv.e2, '#f5b942', LW.LineStyle.Solid, 2, `E2 ${sgn(100 * (lv.e2 / lv.e1 - 1))}`);
-    add(avg, '#c084fc', LW.LineStyle.LargeDashed, 2, 'AVG (E1+E2)/2');
+    add(avg, '#c084fc', LW.LineStyle.LargeDashed, 2, 'AVG');
   }
   add(lv.sl, '#fb7185', LW.LineStyle.Dashed, 2, `SL ${sgn(100 * (lv.sl / lv.e1 - 1))}${two ? ' | AVG ' + sgn(100 * (lv.sl / avg - 1)) : ''}`);
 }
@@ -164,7 +169,7 @@ function overlay(C) {
   const W = ts.width(), H = C.host.clientHeight - ts.height();
   if (!W || H <= 0) return;
   const r = ts.getVisibleLogicalRange();
-  const sig = [W, H, r && r.from.toFixed(3), r && r.to.toFixed(3), s.priceToCoordinate(A.length ? A[A.length - 1].c : 1), lv && s.priceToCoordinate(lv.e1), C.showP, C.ruler, JSON.stringify(C.R), C.lvKey, A.length].join('|');
+  const sig = [W, H, r && r.from.toFixed(3), r && r.to.toFixed(3), s.priceToCoordinate(A.length ? A[A.length - 1].c : 1), lv && s.priceToCoordinate(lv.e1), C.showP, C.ruler, JSON.stringify(C.R), C.lvKey, A.length, C.full].join('|');
   if (sig === C.sig) return; C.sig = sig;
   const cv = C.ov, dpr = Math.min(2, window.devicePixelRatio || 1);
   cv.style.width = W + 'px'; cv.style.height = H + 'px';
@@ -200,6 +205,14 @@ function overlay(C) {
         g.textAlign = 'left'; g.textBaseline = 'alphabetic';
       }
     }
+  }
+  if (lv && C.labels) {
+    const L = C.labels.map(l => ({ y: Y(l.price), t: l.title, c: l.color })).filter(l => l.y != null && l.y > -6 && l.y < H + 6).sort((a, b) => a.y - b.y);
+    for (const l of L) l.ty = l.y < 12 ? l.y + 12 : l.y - 4;
+    for (let i = 1; i < L.length; i++) if (L[i].ty - L[i - 1].ty < 12) L[i].ty = L[i - 1].ty + 12;
+    g.font = '600 10px JetBrains Mono, monospace'; g.textAlign = 'right'; g.lineJoin = 'round';
+    for (const l of L) { g.lineWidth = 3; g.strokeStyle = 'rgba(6,10,20,.85)'; g.strokeText(l.t, W - 4, l.ty); g.fillStyle = l.c; g.fillText(l.t, W - 4, l.ty); }
+    g.textAlign = 'left';
   }
   if (C.R) drawRuler(C, g, W, H, X, Y);
   else if (C.ruler) {
