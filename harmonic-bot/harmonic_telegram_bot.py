@@ -1479,10 +1479,10 @@ def monitor_once(state):
                                   reply_to=tr.get('apex_first') or tr.get('prospective_msg'))
                     log(f'CANCEL sent: {tr["sym"]} {tr["tf"]} {tr["name"]} (C broken)')
                     log_track('cancel', tr, 'C broken before entry')
-                for kind, k in tr.pop('events', []):
-                    tg_send(event_text(tr, kind, k), reply_to=tr.get('prospective_msg'))
+                for kind, num in tr.pop('events', []):        # (not 'k': that is the tracking key!)
+                    tg_send(event_text(tr, kind, num), reply_to=tr.get('prospective_msg'))
                     if kind == 'close': paper_record(state, tr)
-                    log(f'TRADE EVENT {kind}{k or ""}: {tr["sym"]} {tr["tf"]} {tr["name"]}')
+                    log(f'TRADE EVENT {kind}{num or ""}: {tr["sym"]} {tr["tf"]} {tr["name"]}')
                 if act == 'send':
                     mid = tg_send(apex_message(tr, now_ms), buttons_for(tr, 'a'), reply_to=tr['apex_first'])
                     if mid:
