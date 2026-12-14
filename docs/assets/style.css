@@ -263,3 +263,16 @@ canvas{display:block;width:100%}
 .chwrap.full{position:fixed;inset:0;z-index:9999;background:#060a14;padding:4px}
 .chwrap.full canvas{touch-action:none}
 body.chfull{overflow:hidden}
+
+/* TradingView Lightweight Charts wrapper */
+.lwwrap{position:relative;direction:ltr;user-select:none;-webkit-user-select:none}
+.lwhost{position:absolute;inset:0}
+.lwov{position:absolute;left:0;top:0;pointer-events:none;z-index:2}
+.lwov.act{pointer-events:auto;touch-action:none;cursor:crosshair}
+.lwleg{position:absolute;left:8px;top:42px;z-index:3;font:600 10.5px 'JetBrains Mono',monospace;color:#8b95b0;display:flex;gap:7px;flex-wrap:wrap;pointer-events:none;background:rgba(8,12,24,.6);padding:2px 5px;border-radius:5px}
+.lwleg b{color:#dbeafe;font-weight:600}.lwleg .up{color:#4ade80}.lwleg .dn{color:#fb7185}
+.lwbar{position:absolute;top:6px;left:6px;display:flex;gap:5px;z-index:4}
+.lwbar button{min-width:34px;height:30px;padding:0 8px;border-radius:8px;border:1px solid rgba(130,150,200,.28);background:rgba(8,12,24,.85);color:#dbeafe;font:700 12px/1 'JetBrains Mono',system-ui;cursor:pointer}
+.lwbar button.on{background:#1d4ed8;border-color:#3b82f6;color:#fff}
+.lwwrap.full{position:fixed;inset:0;z-index:9999;background:#060a14;height:100dvh!important;width:100vw}
+body.chfull{overflow:hidden}

@@ -97,7 +97,7 @@ function sigMount(el, arg) {
     <div class="card"><div class="eyebrow"><span class="dot"></span>السعر الآن <span class="mut num" style="margin-inline-start:auto" id="sgAt"></span></div>
       <div class="live"><div class="state" id="sgState">جارٍ التحميل…</div><div class="bigp" id="sgPrice">—</div></div>
       <div class="meter" style="height:8px;border-radius:6px;background:rgba(255,255,255,.06);margin-top:14px;overflow:hidden;direction:ltr"><span id="sgMeter" style="display:block;height:100%;width:0;background:linear-gradient(90deg,var(--gold),#ffd98a);transition:width .6s"></span></div></div>
-    <div class="card" style="padding:12px 6px 10px"><canvas id="cvSig" style="height:360px"></canvas>
+    <div class="card" style="padding:12px 6px 10px"><canvas id="cvSig" style="height:440px"></canvas>
       <div class="legend" style="padding:0 10px"><span><i style="background:#60a5fa"></i>النموذج X-A-B-C-D</span><span><i style="background:#f5b942"></i>منطقة الدخول</span><span><i style="background:#4ade80"></i>الأهداف</span><span><i style="background:#fb7185"></i>وقف الخسارة</span><span><i style="background:rgba(96,165,250,.5)"></i>شمعة الإشارة</span></div></div>
     <div class="card"><div class="eyebrow">المستويات</div><div id="sgLevels"></div></div>
     <div class="card"><div class="eyebrow">🕐 وقت صدور الإشارة (إغلاق الشمعة) <span class="num" style="margin-inline-start:auto">${formedClose ? fmtD(formedClose) : ''}</span></div>
@@ -163,7 +163,7 @@ function sigFrame(t) {
   if (!sroot || !sig || !cv || t - lastDraw < 120) return; lastDraw = t;
   const k = S.kline[sig.sym];
   HS.drawChart(cv, { sym: sig.sym, minBars: 70, candles: rows || [], live: k ? { t: k.t, o: k.o, h: k.h, l: k.l, c: k.c } : null,
-    levels: { e1: sig.e1, e2: sig.e2, sl: sig.sl, targets: sig.targets, pts: sig.pts, formedT: sig.formedT }, price: k ? k.c : S.px[sig.sym] });
+    levels: { e1: sig.e1, e2: sig.e2, sl: sig.sl, targets: sig.targets, pts: sig.pts, formedT: sig.formedT }, best: sig.rec ? sig.rec.best_tp || 0 : 0, price: k ? k.c : S.px[sig.sym] });
 }
 HS.views.signal = { mount: sigMount, unmount: () => { sroot = null; sig = null; }, slow: sigSlow, frame: sigFrame,
   onData: (type) => { const a = HS.views.signal._retry; if (a && type === 'scan' && S.scans.size > 0) { const r = S.scans.get((a[0] || '').toUpperCase()); if (r) sigMount(sroot || $('#app'), a); } } };
