@@ -1150,6 +1150,7 @@ def load_state():
 def save_state(state):
     with LOCK:
         cutoff = time.time() - 60 * 86400
+        state['alive'] = time.time()                  # last moment the bot was running (for the restart catch-up)
         state['sent'] = {k: v for k, v in state['sent'].items() if v > cutoff}
         state['track'] = {k: v for k, v in state['track'].items() if v['state'] != 'done' or v['created'] > cutoff}
         state['trades'] = {k: v for k, v in state.get('trades', {}).items() if v['state'] != 'closed' or v.get('closed_ms', 0) / 1000 > cutoff}
@@ -1297,6 +1298,7 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS):
                 info.update(state='armed', apex_first=None, apex_count=0, prospective_msg=mid,
                             last_min=info['formed_close_ms'], near_min=None, created=time.time())
                 state['track'][key] = info
+        save_state(state)                             # saved at once: a restart must never re-send it
         log_track('prospective', info)
         trader_on_signal(info, state)
     with LOCK: state['qual'][qk] = curq
@@ -1954,7 +1956,10 @@ def run_bot(first=True):
     log(f'Start-up scan: also sending still-valid signals from the last {CATCHUP_HOURS_ON_START} hours (missed while down)')
     now_ms = int(time.time() * 1000)
     last_done = {tf: ((now_ms - 4000) // TF_MS[tf]) * TF_MS[tf] for tf in TIMEFRAMES}   # before the (long) start-up scan
-    run_cycle(TIMEFRAMES, ticks, state, catchup_hours=CATCHUP_HOURS_ON_START)
+    down_h = (time.time() - state['alive']) / 3600 if state.get('alive') else CATCHUP_HOURS_ON_START
+    ch = min(CATCHUP_HOURS_ON_START, max(0.0, down_h + 5 / 60))   # only the time the bot was really off
+    log(f'Bot was off for {down_h * 60:.0f} min -> catch-up window {ch * 60:.0f} min')
+    run_cycle(TIMEFRAMES, ticks, state, catchup_hours=ch)
     last_info = time.time()
     while True:
         now_ms = int(time.time() * 1000)
