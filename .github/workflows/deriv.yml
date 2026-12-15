@@ -1,0 +1,27 @@
+name: futures-data
+# Daily: rebuild docs/data/deriv.json (open interest, top-trader long/short, taker ratio, premium) for the
+# permitted coins from Binance's public archive. Information only for paper bot 3 — no trading, no keys.
+on:
+  schedule: [{ cron: '23 3 * * *' }]
+  workflow_dispatch: {}
+permissions:
+  contents: write
+concurrency: { group: futures-data, cancel-in-progress: false }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: .deriv_raw
+          key: deriv-raw-${{ github.run_id }}
+          restore-keys: deriv-raw-
+      - run: python3 tools/deriv_build.py
+      - run: |
+          git config user.name "futures-data bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add docs/data/deriv.json
+          git diff --cached --quiet || git commit -m "futures data: daily update"
+          git pull --rebase -q && git push
