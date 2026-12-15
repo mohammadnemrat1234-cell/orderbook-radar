@@ -218,7 +218,7 @@ function onWorker(m) {
       for (const r of m.recs) {
         P.found++;
         const ev = { sym: m.sym, r, stage: 0 };
-        if (r.reason === 'strength') { P.rej.strength++; ev.stop = 2; HS.log('rej', `${base(m.sym)} ${r.name} · strength ${r.strength}/6 < 4`); }
+        if (r.reason === 'strength') { P.rej.strength++; ev.stop = 2; HS.log('rej', `${base(m.sym)} ${r.name} · strength ${r.strength}/7 < ${BOT.min_strength}`); }
         else {
           P.strength++;
           const avg = (r.e1 + r.e2) / 2, slp = 100 * (avg - r.sl) / avg, rr = (r.targets[0] - avg) / (avg - r.sl);
@@ -229,7 +229,7 @@ function onWorker(m) {
             else {
               P.rrr++;
               if (r.reason === 'overlap') { P.rej.overlap++; ev.stop = 5; HS.log('rej', `${base(m.sym)} ${r.name} · same X point, weaker fit than another pattern`); }
-              else { P.signals++; ev.stop = 6; HS.log('pass', `${base(m.sym)} ${r.name} · strength ${r.strength}/6 · E1 ${fp(r.e1, m.sym)} · stop ${slp.toFixed(2)}% · R:R ${rr.toFixed(2)}${r.fresh ? ' · NEW THIS HOUR' : ''}`); }
+              else { P.signals++; ev.stop = 6; HS.log('pass', `${base(m.sym)} ${r.name} · strength ${r.strength}/7 · E1 ${fp(r.e1, m.sym)} · stop ${slp.toFixed(2)}% · R:R ${rr.toFixed(2)}${r.fresh ? ' · NEW THIS HOUR' : ''}`); }
             }
           }
         }
@@ -575,7 +575,7 @@ HS.boot = async function () {
   const sp = Q.get('s'); if (sp) { S.focus = sp.toUpperCase(); S.userFocus = true; }
   // the scanner (V26 engine) runs in a worker so the page stays smooth
   await loadSettings();
-  W = new Worker('assets/worker.js?v=21');
+  W = new Worker('assets/worker.js?v=22');
   W.onmessage = e => onWorker(e.data);
   W.onerror = e => HS.log('err', 'worker error: ' + (e.message || e));
   window.addEventListener('hashchange', route);

@@ -397,7 +397,7 @@ function noteOf(c, v, bp, s, rg, votes, riskPct, notional, warm) {
     `🧾 المحاسب ${y(votes.accountant)}: الأرقام بعد العمولة والانزلاق`,
   ].join('\n');
 }
-const LEARNER = { learn, params: P, version: 'learner-2', _x: { prep, simFamily, detect } };
+const LEARNER = { learn, params: P, version: 'learner-2', _x: { prep, simFamily, detect, simV26 } };
 if (typeof module !== 'undefined' && module.exports) module.exports = LEARNER;
 else root.HSLEARN = LEARNER;
 })(typeof self !== 'undefined' ? self : this);

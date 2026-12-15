@@ -1,6 +1,6 @@
 /*!
- * Suhaib Harmonic Strategy Indicator — V26 engine (JavaScript port).
- * Line-by-line port of the Python V26 engine used by the Telegram bot, so the website
+ * Suhaib Harmonic Strategy Indicator — V32 engine (JavaScript port).
+ * Line-by-line port of the Python V32 engine used by the Telegram bot, so the website
  * computes exactly the same patterns from the same Binance candles.
  * No randomness, no network access here: candles in -> patterns out.
  */
@@ -78,7 +78,7 @@ function Settings(o) {
     max_active: 120, max_draw: 20, tick_size: null, visible: NAMES.slice(), overlap_mode: 'Show All Patterns',
     lightning_bolt_prz: 'PRZ Only', patterns_type: 'Bullish Patterns', minimum_rrr: '1:1',
     min_stop_loss: 1., max_stop_loss: 4., stop_loss: 'Show', pattern_label: 'Show', min_strength: 1,
-    prospective_threshold: 1., statuses: ['Prospective', 'Active (Entry Valid)'],
+    prospective_threshold: 1., statuses: ['Prospective', 'Active (Entry Valid)'], best_fib_only: true,
   }, o || {});
   if (s.min_stop_loss > s.max_stop_loss) { const t = s.min_stop_loss; s.min_stop_loss = s.max_stop_loss; s.max_stop_loss = t; }
   s.price = makePrice(s.tick_size);
@@ -91,13 +91,15 @@ class Pattern {
     hit: false, di: null, dl: null, xd: false, bd: false, mac: false, xb: false, fib_accurate: false, trend: false,
     best_tp: 0, support: null, primary1: null, primary2: null, early1: null, early2: null, early_sl: null,
     fixed_d: null, time_end: null, chosen: 0, second: false, recovery: false, closed_bar: null, final_status: '',
-    formed_bar: null, bearish: false, prz_freeze_bar: null }, f); }
+    formed_bar: null, bearish: false, prz_freeze_bar: null, trend_line: null, early_trend_line: null,
+    fvg_zone: null, early_fvg_zone: null, reversal: false }, f); }
   clone(changes) { const c = Object.create(Pattern.prototype); Object.assign(c, this, changes || {}); return c; }
   get name() { return NAMES[this.kind]; }
-  get score() {
-    return 1 + (this.support != null ? 1 : 0) + ((this.xd || this.bd || this.xb) ? 1 : 0) + (this.mac ? 1 : 0)
-      + (this.fib_accurate ? 1 : 0) + (this.trend ? 1 : 0);
+  get strength_items() {
+    return [['RSI', !!(this.xd || this.bd || this.xb)], ['MACD', !!this.mac], ['OB', this.support != null], ['FVG', this.fvg_zone != null],
+      ['FIB', !!this.fib_accurate], ['TL', !!this.trend], ['REV', !!this.reversal]];
   }
+  get score() { return this.strength_items.reduce((n, v) => n + (v[1] ? 1 : 0), 0); }
   get closed() { return this.closed_bar != null; }
   get category() {
     if (this.closed) return 'Closed';
@@ -168,7 +170,8 @@ function display_zones(p, cfg) {
 function display_pattern(p, cfg) {
   const [main, alt] = display_zones(p, cfg);
   if (p.kind === 7 && p.chosen === 0 && !main && alt)
-    return p.clone({ chosen: 2, e1: p.early1, e2: p.early2, sl: p.early_sl, targets: [p.primary1].concat(p.targets.slice(0, 6)) });
+    return p.clone({ chosen: 2, e1: p.early1, e2: p.early2, sl: p.early_sl, targets: [p.primary1].concat(p.targets.slice(0, 6)),
+      trend_line: p.early_trend_line, trend: !!(p.early_trend_line && p.early_trend_line[4]), fvg_zone: p.early_fvg_zone });
   return p;
 }
 function status_visible(p, cfg) {
@@ -284,7 +287,8 @@ class Engine {
     const ef = ema(cl, cfg.macd_fast), es = ema(cl, cfg.macd_slow);
     const m = ef.map((a, k) => a - es[k]); const sig = ema(m, cfg.macd_signal);
     this.mac = m.length ? [false].concat(m.slice(1).map((_, k) => m[k + 1] > sig[k + 1] && m[k] <= sig[k])) : [];
-    this.seeds = []; this.blocks = []; this.active = []; this.direction = 0;
+    this.seeds = []; this.blocks = []; this.active = []; this.extra_x = []; this.gaps = []; this.previous_gaps = [];
+    this.trend_cache = new Map(); this.direction = 0;
     this.major_lows = new Set(); this.major_highs = new Set(); this.extended_bolt = !!extended_bolt;
   }
   positive(p) { return this.bearish ? p < 0 : p > 0; }
@@ -296,19 +300,66 @@ class Engine {
     }
     return best;
   }
-  trend_between(p, anchor) {
-    const n = Math.max(1, this.cfg.minor), start = Math.max(0, anchor - this.cfg.lookback);
-    const pivots = [];
-    for (let j = start + n; j < anchor - n + 1; j++) if (pivot(this.l, j, n, n, false)) pivots.push([j, this.l[j]]);
-    for (let a = pivots.length - 2; a >= 0; a--) {
-      const [i1, v1] = pivots[a];
-      for (let b = pivots.length - 1; b > a; b--) {
-        const [i2, v2] = pivots[b];
-        if (v2 <= v1) continue;
-        const line = v2 + (v2 - v1) / (i2 - i1) * (anchor - i2);
-        const tol = EPS * 32 * Math.max(Math.abs(line), Math.abs(p.e1), Math.abs(p.sl));
-        if (p.sl - tol <= line && line <= p.e1 + tol) return true;
+  // V32: one valid rising support line crossing E1..SL at D (closest to the band centre, newest anchors)
+  trend_between(e1, sl, d, i) {
+    const cutoff = Math.min(d, i), n = this.cfg.minor, start = Math.max(0, cutoff - this.cfg.lookback);
+    if (!this.trend_cache.has(cutoff)) {
+      const pivots = [];
+      for (let j = start + n; j < cutoff - n + 1; j++) if (pivot(this.l, j, n, n, false)) pivots.push(j);
+      const lines = [];
+      for (let ai = 0; ai < pivots.length - 1; ai++) {
+        const j = pivots[ai], v = this.l[j];
+        let m = Infinity; for (let k = j + 1; k < cutoff; k++) m = Math.min(m, (this.l[k] - v) / (k - j));
+        if (!(m > 0)) continue;
+        for (const k of pivots.slice(ai + 1)) {
+          const slope = (this.l[k] - v) / (k - j);
+          if (0 < slope && slope <= m + EPS * 32 * Math.max(Math.abs(v), Math.abs(this.l[k])) / (k - j)) lines.push([j, k, v, this.l[k], slope]);
+        }
       }
+      this.trend_cache.set(cutoff, lines);
+      if (this.trend_cache.size > 64) this.trend_cache.delete(this.trend_cache.keys().next().value);
+    }
+    let best = null, rank = null;
+    for (const [j, k, v, v2, slope] of this.trend_cache.get(cutoff)) {
+      if (k >= d) continue;
+      const price = v2 + slope * (d - k), tol = EPS * 32 * Math.max(Math.abs(price), Math.abs(e1), Math.abs(sl));
+      if (price > e1 + tol || price < sl - tol) continue;
+      const key = [Math.abs(price - (e1 + sl) / 2), -k, -j];
+      if (rank === null || cmpTuple(key, rank) < 0) { rank = key; best = [j, v, d, price, true]; }
+    }
+    return best;
+  }
+  update_gaps(i) {
+    const c = this.candles[i]; this.previous_gaps = this.gaps;
+    this.gaps = this.gaps.filter(g => g[0] >= i - this.cfg.lookback && c.low > g[2]).map(g => [g[0], Math.min(g[1], c.low), g[2]]);
+    if (i >= 2 && c.closed && this.l[i] > this.h[i - 2]) this.gaps.push([i, this.l[i], this.h[i - 2]]);
+  }
+  matching_gap(e1, e2, source) {
+    let best = null;
+    for (const [j, top, bot] of source) {
+      if (!(Math.min(top, e1) > Math.max(bot, e2))) continue;
+      const m = [Math.min(top, e1) - Math.max(bot, e2), j, top, bot];
+      if (best === null || cmpTuple(m, best) > 0) best = m;
+    }
+    return best ? best.slice(1) : null;
+  }
+  reversal(i) {
+    const c = this.candles[i], body = Math.abs(c.close - c.open), rg = c.high - c.low;
+    if (!c.closed || rg <= 0) return false;
+    if (rg * .05 <= body && body <= rg / 3 && Math.min(c.open, c.close) - c.low >= 2 * body && c.high - Math.max(c.open, c.close) <= body * .5) return true;
+    if (i >= 1) {
+      const p = this.candles[i - 1];
+      if (p.close < p.open && c.close > c.open && c.open <= p.close && c.close >= p.open) return true;
+      if (i >= 2) {
+        const a = this.candles[i - 2], ab = a.open - a.close;
+        if (ab > 0 && c.close > c.open && ab >= (a.high - a.low) * .6 && Math.abs(p.close - p.open) <= ab * .35 && Math.max(p.open, p.close) <= a.close + ab * .2 && c.close > (a.open + a.close) / 2) return true;
+      }
+    }
+    const n = this.cfg.minor;
+    for (let k = i - n - 1; k > Math.max(n, i - this.cfg.lookback) - 1; k--) {
+      if (!pivot(this.l, k, n, n, false)) continue;
+      let mn = Infinity; for (let t = k + 1; t < i; t++) mn = Math.min(mn, this.l[t]);
+      if (mn >= this.l[k] && c.low < this.l[k] && this.l[k] < c.close) return true;
     }
     return false;
   }
@@ -347,7 +398,6 @@ class Engine {
     }
     if ((p.kind === 5 || p.kind === 6) && !p.hit && (newly_ready ? c.close : c.high) >= p.b) return false;
     const was_hit = p.hit;
-    if (!p.trend) p.trend = this.trend_between(p, p.hit ? p.di : i);
     if (!p.mac && p.ready && p.best_tp === 0 && this.mac[i]) p.mac = true;
     if (!p.hit) {
       let enter = p.kind !== 7 && c.low <= p.e1;
@@ -362,11 +412,19 @@ class Engine {
       }
       if (enter) { p.hit = true; p.di = i; }
     }
+    if (!was_hit) {
+      const d = (p.kind === 7 && p.chosen !== 2) ? p.fixed_d : (p.hit ? p.di : i);
+      p.trend_line = this.trend_between(p.e1, p.sl, d, i); p.trend = !!(p.trend_line && p.trend_line[4]);
+      p.early_trend_line = (!p.hit && p.early1 != null) ? this.trend_between(p.early1, p.early_sl, i, i) : null;
+      p.fvg_zone = this.matching_gap(p.e1, p.e2, p.hit ? this.previous_gaps : this.gaps);
+      p.early_fvg_zone = (!p.hit && p.early1 != null) ? this.matching_gap(p.early1, p.early2, this.gaps) : null;
+    }
     p.support = this.support(p.e1, p.e2);
     if (p.hit) {
       const later = was_hit && i > p.di, prev = p.best_tp;
       const prior_recovery = p.recovery, prior_second = p.second;
       const trail = prev ? p.trail() : null;
+      if (!p.reversal && prev === 0 && c.high < p.targets[0] && c.close >= p.sl && this.reversal(i)) p.reversal = true;
       if (c.closed && c.close < p.sl) {
         p.second = true;
         const g = p.gain(c.close);
@@ -400,7 +458,7 @@ class Engine {
     if (p.kind === 7 && p.hit && p.prz_freeze_bar == null && (p.best_tp >= 1 || p.closed)) p.prz_freeze_bar = i;
     return true;
   }
-  register(s, i, kind, xi, x, rx, r_b, r_c, r1, r2) {
+  register(s, i, kind, xi, x, rx, r_b, r_c, r1, r2, alternative) {
     const cfg = this.cfg;
     const span = kind === 7 ? s.c - s.b : s.a - x;
     const origin = kind === 7 ? s.c : s.a;
@@ -412,7 +470,8 @@ class Engine {
     const gate = crab ? s.a - 1.272 * (s.a - x) : s.c - cfg.prospective_threshold * (s.c - s.b);
     if (crab) sl = cfg.price(s.a - 2 * span);
     if (!(this.positive(sl) && sl < e2)) return;
-    const duplicate = this.active.find(p => p.kind === kind && p.bi === s.bi && p.ci === s.ci) || null;
+    const pool = alternative ? this.extra_x : this.active;
+    const duplicate = pool.find(p => p.kind === kind && p.bi === s.bi && p.ci === s.ci && (!alternative || p.xi === xi)) || null;
     if (duplicate !== null) {
       const rank = [s.a, -(xi == null ? s.ai : xi), -s.ai];
       const old_rank = [duplicate.a, -(duplicate.xi == null ? duplicate.ai : duplicate.xi), -duplicate.ai];
@@ -424,10 +483,9 @@ class Engine {
     p.primary1 = e1; p.primary2 = e2;
     p.xb = kind !== 7 && xi != null && divergence(x, rx, s.b, s.rb);
     p.fib_accurate = fib_error(p) <= Math.log(1.05) + 1e-12;
-    p.trend = this.trend_between(p, i);
     if (kind === 7) {
       const span_t = s.ci - s.ai;
-      p.fixed_d = s.bi + span_t; p.time_end = s.bi + Math.floor(1.618 * span_t + .5);
+      p.fixed_d = s.bi + span_t; p.time_end = s.bi + Math.floor(1.382 * span_t + .5) + 4;
       const alt1 = cfg.price(s.c - 1.272 * (s.a - s.b)), alt2 = cfg.price(s.c - 1.618 * (s.a - s.b));
       if (alt1 > alt2 && this.positive(alt1) && this.positive(alt2) && alt1 < e1) {
         const ob2 = this.support(alt1, alt2);
@@ -436,8 +494,8 @@ class Engine {
       }
     }
     if (this.h[i] < p.c && this.update(p, i)) {
-      if (duplicate !== null) this.active.splice(this.active.indexOf(duplicate), 1);
-      this.active.push(p);
+      if (duplicate !== null) pool.splice(pool.indexOf(duplicate), 1);
+      pool.push(p);
     }
   }
   scan_seed(s, i, early, crabs) {
@@ -462,25 +520,39 @@ class Engine {
       }
     }
     if (this.extended_bolt) return;
-    if (s.before_b > s.a || this.l[s.ai] < s.b || this.h[s.bi] > s.c) return;
+    if (s.before_b > s.a || this.h[s.bi] > s.c) return;
     if (s.ai <= floor) return;
     let start = floor;
     for (let j = s.ai - 1; j > floor - 1; j--) { if (this.h[j] >= s.a) { start = j + 1; break; } }
     if (start >= s.ai) return;
-    const xi = argMin(start, s.ai, j => this.l[j]), x = this.l[xi];
-    if (!(x < s.b) || !(x < s.a) || maxSlice(this.h, xi, s.bi + 1) > s.a) return;
-    const rb = ab / (s.a - x);
-    for (let k = 0; k < 7; k++) {
-      if (!((k === 5 || k === 6) ? crabs : early)) continue;
-      if (!(B_LO[k] <= rb && rb <= B_HI[k] && C_LO[k] <= rc && rc <= C_HI[k] && (k === 4 || ordinary))) continue;
-      let r1 = E1_R[k], r2 = E2_R[k];
-      if ((k === 4 && s.c - 1.618 * bc < x) || (k === 0 && s.c - ab < x)) { r1 = 1.13; r2 = 1.272; }
-      this.register(s, i, k, xi, x, this.rsi[xi], rb, rc, r1, r2);
+    const core = argMin(start, s.ai, j => this.l[j]), x0 = this.l[core];
+    if (!(x0 < s.b) || !(x0 < s.a) || maxSlice(this.h, core, s.bi + 1) > s.a) return;
+    const xs = [core]; let suffix = Infinity;                 // V32: nearer confirmed major troughs as extra X
+    for (let j = s.ai - 1; j > core; j--) {
+      const value = this.l[j], leg = value < suffix; suffix = Math.min(suffix, value);
+      if (leg && x0 < value && value < s.b && this.major_lows.has(j) && j + this.cfg.major <= i) xs.push(j);
+    }
+    for (const xi of xs) {
+      const x = this.l[xi], rb = ab / (s.a - x);
+      for (let k = 0; k < 7; k++) {
+        if (!((k === 5 || k === 6) ? crabs : early)) continue;
+        if (!(B_LO[k] <= rb && rb <= B_HI[k] && C_LO[k] <= rc && rc <= C_HI[k] && (k === 4 || ordinary))) continue;
+        let r1 = E1_R[k], r2 = E2_R[k];
+        if ((k === 4 && s.c - 1.618 * bc < x) || (k === 0 && s.c - ab < x)) { r1 = 1.13; r2 = 1.272; }
+        this.register(s, i, k, xi, x, this.rsi[xi], rb, rc, r1, r2, xi !== core);
+      }
     }
   }
   run() {
     for (let i = 0; i < this.candles.length; i++) this.step(i);
-    return { candles: this.original, active: this.active, blocks: this.blocks };
+    return { candles: this.original, active: this.merged(), blocks: this.blocks };
+  }
+  // ordinary patterns + extra-X patterns (extra ones never duplicate an ordinary kind/X/B/C), by birth
+  merged() {
+    const ok = p => p.kind + '|' + p.xi + '|' + p.bi + '|' + p.ci, have = new Set(this.active.filter(p => p.kind !== 7).map(ok));
+    const out = this.active.slice();
+    for (const p of this.extra_x) { const k = ok(p); if (!have.has(k)) { out.push(p); have.add(k); } }
+    return out.sort((u, v) => u.born - v.born);
   }
   step(i) {
     const cfg = this.cfg;
@@ -489,8 +561,9 @@ class Engine {
       const j = i - cfg.major;
       if (pivot(this.l, j, cfg.major, cfg.major, false)) this.major_lows.add(j);
       if (this.extended_bolt && pivot(this.h, j, cfg.major, cfg.major, true)) this.major_highs.add(j);
-      this.update_blocks(i);
+      this.update_blocks(i); this.update_gaps(i);
       this.active = this.active.filter(p => this.update(p, i));
+      this.extra_x = this.extra_x.filter(p => this.update(p, i));
       for (let k = this.seeds.length - 1; k >= 0; k--) {
         const s = this.seeds[k];
         if (i - s.ai > cfg.lookback) continue;
@@ -523,6 +596,13 @@ class Engine {
         if (p.closed || live <= cfg.max_active) keep.push(p);
       }
       this.active = keep.reverse();
+      let xlive = 0; const xkeep = [];
+      for (let k = this.extra_x.length - 1; k >= 0; k--) {
+        const p = this.extra_x[k];
+        if (!p.closed) xlive += 1;
+        if (p.closed || xlive <= cfg.max_active) xkeep.push(p);
+      }
+      this.extra_x = xkeep.reverse();
     }
   }
 }
@@ -534,7 +614,7 @@ class Result {
     const cfg = this.settings;
     let eligible = [];
     this.active.forEach((p, i) => {
-      if (p.ready && cfg.visible.includes(p.name) && status_visible(p, cfg) && display_zones(p, cfg).some(Boolean) && p.score >= cfg.min_strength)
+      if (p.ready && cfg.visible.includes(p.name) && status_visible(p, cfg) && display_zones(p, cfg).some(Boolean) && display_pattern(p, cfg).score >= cfg.min_strength)
         eligible.push([i, p, shape(p)]);
     });
     const mode = cfg.overlap_mode;
@@ -552,7 +632,7 @@ class Result {
       else if (fib_better(item, group[j])) group[j] = item;
     }
     for (const group of groups.values()) keep = keep.concat(group);
-    eligible = keep.slice().sort((u, v) => v[0] - u[0]);
+    eligible = (cfg.best_fib_only ? keep : eligible).slice().sort((u, v) => v[0] - u[0]);
     if (mode === 'Show All Patterns') return eligible.slice(0, cfg.max_draw).map(o => o[1]);
     const byRank = eligible.slice().sort((u, v) => -cmpTuple(strength_rank(u), strength_rank(v)));
     keep = [];
@@ -586,6 +666,7 @@ class Result {
         xi: p.xi, ai: p.ai, bi: p.bi, ci: p.ci, born: p.born, di: p.di, formed_bar: p.formed_bar,
         hit: p.hit, best_tp: p.best_tp, closed: p.closed,
         support: !!p.support, trend: p.trend, mac: p.mac, fib_accurate: p.fib_accurate, divergence: !!(p.xd || p.bd || p.xb),
+        fvg: p.fvg_zone != null, reversal: !!p.reversal, fixed_d: p.fixed_d, time_end: p.time_end, primary1: p.primary1, primary2: p.primary2,
         x_time: ts(p.xi), a_time: ts(p.ai), b_time: ts(p.bi), c_time: ts(p.ci), formed_time: ts(p.formed_bar),
         entry_time: ts(p.di), discovered_time: ts(p.born),
       };
@@ -641,10 +722,10 @@ function replay(candles, cfg, opts) {
     const minBorn = i - W + 1;
     let merged = [];
     for (const [o, e] of pairs) {
-      const list = o.active.slice();
-      const keys = new Set(o.active.filter(p => p.kind === 7).map(p => p.bi + ',' + p.ci));
+      const list = o.merged();
+      const keys = new Set(list.filter(p => p.kind === 7).map(p => p.bi + ',' + p.ci));
       for (const p of e.active) { const k = p.bi + ',' + p.ci; if (p.kind === 7 && !keys.has(k)) { list.push(p); keys.add(k); } }
-      merged = merged.concat(list.map(p => [p, o.active.includes(p) ? o : e]));
+      merged = merged.concat(list.map(p => [p, (o.active.includes(p) || o.extra_x.includes(p)) ? o : e]));
     }
     merged = merged.filter(([p]) => p.born >= minBorn).sort((u, v) => u[0].born - v[0].born);
     const engOf = new Map(merged.map(([p, eng]) => [p, eng]));
@@ -664,7 +745,7 @@ function replay(candles, cfg, opts) {
       const rec = {
         key, bar: i, time: candles[i].timestamp, kind: p.kind, name: p.name, dir: p.bearish ? 'Bearish' : 'Bullish',
         alert: shown.has(p), strength: p.score, support: p.support != null, divergence: !!(p.xd || p.bd || p.xb), mac: !!p.mac,
-        fib: !!p.fib_accurate, trend: !!p.trend, e1, e2, sl, targets: tg,
+        fib: !!p.fib_accurate, trend: !!p.trend, fvg: p.fvg_zone != null, rev: !!p.reversal, e1, e2, sl, targets: tg,
         x: p.x == null ? null : sg * p.x, a: sg * p.a, b: sg * p.b, c: sg * p.c, xi: p.xi, ai: p.ai, bi: p.bi, ci: p.ci,
         sl_pct: 100 * Math.abs(avg - sl) / Math.abs(avg), rrr: Math.abs(tg[0] - avg) / Math.abs(avg - sl),
         prz_pct: 100 * Math.abs(e1 - e2) / Math.abs(e1), dist_pct: 100 * (cl - e1) / Math.abs(e1) * sg,
@@ -678,7 +759,7 @@ function replay(candles, cfg, opts) {
   // outcomes
   const lastClose = candles[N - 1].close;
   for (const r of out) {
-    const p = r._p, alive = r._eng.active.includes(p);
+    const p = r._p, alive = r._eng.active.includes(p) || (r._eng.extra_x || []).includes(p);
     r.entered = !!p.hit; r.entry_bar = p.hit ? p.di : null; r.both = !!p.second;
     r.tp1_bar = p.tp1_bar == null ? null : p.tp1_bar; r.best_tp = p.best_tp;
     r.closed = p.closed; r.exit_bar = p.closed_bar; r.status = p.hit ? p.status : (alive ? 'Waiting for entry' : 'Cancelled before entry');
@@ -695,7 +776,7 @@ function replay(candles, cfg, opts) {
 const APEX = { NEAR_PCT: 0.6, STOP_TARGET: 4 };
 
 const HSI = { NAMES, STATUSES, Settings, Engine, Result, Pattern, scan, display_zones, display_pattern, zone_eligible,
-  zone_reason, status_visible, fib_error, replay, atrPct, volRatio, stop_price, makePrice, validCandle, APEX, version: 'V26-js-1' };
+  zone_reason, status_visible, fib_error, replay, atrPct, volRatio, stop_price, makePrice, validCandle, APEX, version: 'V32-js-1' };
 if (typeof module !== 'undefined' && module.exports) module.exports = HSI;
 else root.HSI = HSI;
 })(typeof self !== 'undefined' ? self : this);
