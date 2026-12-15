@@ -1110,6 +1110,7 @@ SETTINGS_API = 'https://api.github.com/repos/mohammadnemrat1234-cell/orderbook-r
 SETTINGS_RAW = 'https://raw.githubusercontent.com/mohammadnemrat1234-cell/orderbook-radar/main/docs/settings.json'
 USE_REMOTE_SETTINGS = os.environ.get('HSI_REMOTE_SETTINGS', '1') == '1'
 CHANNEL_ON = True; UPGRADE_ALERTS = True; TRADING_ON = True
+BINANCE_KEY_SET = bool(os.environ.get('BINANCE_KEY', '').strip() and os.environ.get('BINANCE_SECRET', '').strip())
 VISIBLE_PATTERNS = None          # None = all eight
 _remote_last = None; _remote_checked = 0; _qual_reset = False
 
@@ -1173,7 +1174,7 @@ def refresh_remote_settings(force=False):
         DAILY_MAX_LOSS_USDT = v.get('daily_max_loss_usdt', DAILY_MAX_LOSS_USDT)
     txt = (f'القناة: {"تعمل" if CHANNEL_ON else "متوقفة"} | الفريمات: {" ".join(TIMEFRAMES)} | القوة {MIN_STRENGTH}+ | الستوب {MIN_STOP_LOSS:g}%–{MAX_STOP_LOSS:g}% | RRR {MINIMUM_RRR} | '
            f'Threshold {PROSPECTIVE_THRESHOLD:g} | APEX {APEX_NEAR_PCT:g}% حتى T{APEX_STOP_TARGET} | تنبيه ارتفاع القوة: {"نعم" if UPGRADE_ALERTS else "لا"} | '
-           f'النماذج: {len(VISIBLE_PATTERNS or NAMES)}/8 | التداول: {"يعمل" if TRADING_ON else "موقوف"} {TRADE_USDT:g}$ × {MAX_OPEN_TRADES}')
+           f'النماذج: {len(VISIBLE_PATTERNS or NAMES)}/8 | التداول الحقيقي: {("يعمل " + f"{TRADE_USDT:g}$ × {MAX_OPEN_TRADES}") if (TRADING_ON and BINANCE_KEY_SET) else "لا يعمل (لا توجد مفاتيح باينانس في كولاب)" if TRADING_ON else "موقوف من الموقع"}')
     log(('Website settings: ' if first else 'Website settings CHANGED: ') + txt)
     if not first and 'tg_private' in globals(): tg_private('⚙️ تم تطبيق إعدادات جديدة من الموقع\n' + txt.replace(' | ', '\n'))
 
