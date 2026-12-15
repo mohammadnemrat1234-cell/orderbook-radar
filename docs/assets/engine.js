@@ -123,8 +123,9 @@ class Pattern {
     if (this.best_tp >= 1) return this.e1;
     return this.recovery ? this.e2 : null;
   }
-  finish(i, status, g) { this.closed_bar = i; this.final_status = status; this.exit_gain = g == null ? 0 : g; }
-  finish_tp(i) { const g = this.gain(this.targets[this.best_tp - 1]); this.finish(i, `Closed after ${this.target_prefix} ${this.best_tp} (${pct2(g)})`, g); }
+  // exit_gain = the indicator's own report (best target reached); exit_real = the price the position actually leaves at
+  finish(i, status, g, px) { this.closed_bar = i; this.final_status = status; this.exit_gain = g == null ? 0 : g; this.exit_real = px == null ? this.exit_gain : this.gain(px); }
+  finish_tp(i, px) { const g = this.gain(this.targets[this.best_tp - 1]); this.finish(i, `Closed after ${this.target_prefix} ${this.best_tp} (${pct2(g)})`, g, px); }
 }
 
 /* ---------- display rules ---------- */
@@ -430,9 +431,10 @@ class Engine {
         const g = p.gain(c.close);
         p.finish(i, `SL hit (${pct2(g)})`, g);
       } else if (later && trail != null && c.low <= trail) {
-        p.finish_tp(i);
+        const tx = Math.min(c.open, trail);
+        p.finish_tp(i, tx);
       } else if (later && prior_recovery && prev === 0 && c.low <= p.e2) {
-        p.finish(i, 'Closed after entry 1 target (0%)', 0);
+        p.finish(i, 'Closed after entry 1 target (0%)', 0, Math.min(c.open, p.e2));
       } else {
         if (c.low <= p.e2) p.second = true;
         if (p.e2 <= c.low && c.low <= p.e1 && (p.dl == null || c.low <= p.dl)) {
@@ -445,11 +447,11 @@ class Engine {
         for (let k = 7; k > 0; k--) {
           if (progress >= p.targets[k - 1]) { p.best_tp = Math.max(p.best_tp, k); break; }
         }
-        if (p.best_tp === 7) p.finish_tp(i);
+        if (p.best_tp === 7) p.finish_tp(i, p.targets[6]);
         else if (later && p.best_tp > prev && p.best_tp >= 1) {
-          if (c.close <= p.trail()) p.finish_tp(i);
+          if (c.close <= p.trail()) p.finish_tp(i, c.close);
         } else if (later && !prior_recovery && p.recovery && p.best_tp === 0 && c.close <= p.e2) {
-          p.finish(i, 'Closed after entry 1 target (0%)', 0);
+          p.finish(i, 'Closed after entry 1 target (0%)', 0, c.close);
         }
         if (p.best_tp >= 1 && p.tp1_bar == null) p.tp1_bar = i;
         if (p.second && p.e2_bar == null) p.e2_bar = i;
@@ -764,7 +766,7 @@ function replay(candles, cfg, opts) {
     r.tp1_bar = p.tp1_bar == null ? null : p.tp1_bar; r.best_tp = p.best_tp;
     r.closed = p.closed; r.exit_bar = p.closed_bar; r.status = p.hit ? p.status : (alive ? 'Waiting for entry' : 'Cancelled before entry');
     if (!p.hit) { r.result = alive ? 'waiting' : 'cancelled'; r.gain = null; }
-    else if (p.closed) { r.result = 'closed'; r.gain = p.exit_gain; }
+    else if (p.closed) { r.result = 'closed'; r.gain = p.exit_gain; r.real_gain = p.exit_real; }
     else { r.result = 'open'; r.gain = p.gain((p.bearish ? -1 : 1) * lastClose); }
     r.win = p.hit ? (p.best_tp >= 1 ? true : (p.closed ? false : null)) : null;     // TP1 before the trade ended
     delete r._p; delete r._eng;

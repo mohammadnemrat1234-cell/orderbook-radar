@@ -14,6 +14,7 @@ function windowInfo() {
   for (const v of S.replay.values()) { from = Math.min(from, v.from); to = Math.max(to, v.to); bars = Math.max(bars, v.bars); }
   return { from, to, bars, coins: S.replay.size };
 }
+const realG = r => (r.real_gain != null ? r.real_gain : r.gain);   // actual exit price, not the best target touched
 function liveGain(r) { const p = S.px[r.sym]; if (p == null) return r.gain; const b = r.both ? (r.e1 + r.e2) / 2 : r.e1; return 100 * (p - b) / b; }
 const hrs = (a, b) => (b - a) / 3.6e6;
 function median(a) { if (!a.length) return null; const s = a.slice().sort((x, y) => x - y); return s[s.length >> 1]; }
@@ -30,7 +31,7 @@ let proot = null, cvEq = null;
 function book() {
   const al = allReplay().filter(r => r.alert);
   const trades = al.filter(r => r.entered).map(r => {
-    const inv = r.both ? ALLOC : ALLOC / 2, g = r.result === 'open' ? liveGain(r) : r.gain, net = g - FEE;
+    const inv = r.both ? ALLOC : ALLOC / 2, g = r.result === 'open' ? liveGain(r) : realG(r), net = g - FEE;
     return Object.assign({}, r, { inv, g, net, pnl: inv * net / 100 });
   });
   const closed = trades.filter(t => t.result === 'closed').sort((a, b) => a.exit_t - b.exit_t), open = trades.filter(t => t.result === 'open');
@@ -49,7 +50,7 @@ function paperMount(el) {
   el.innerHTML = `<div class="wide">
     <div class="simple" style="max-width:none"><div class="card"><h1>📒 التداول الورقي</h1>
       <div class="lead">محفظة تجريبية تنفّذ <b>كل إشارة كان البوت سيرسلها</b> بالضبط، على شموع Binance الحقيقية — بدون أموال حقيقية. أُعيد تشغيل البوت ساعة بساعة (مطابق 100% للفحص الحي في اختباراتنا)، ونتيجة كل صفقة تأتي من منطق المؤشر نفسه: الدخول، وقف الخسارة على إغلاق الشمعة، الأهداف، وتحريك الوقف.</div>
-      <div class="note" style="margin-top:10px">القواعد: رصيد <b class="num">$1,000</b> · <b class="num">$100</b> لكل إشارة (نصفها عند E1 ونصفها عند E2) · عمولة <b class="num">0.1%</b> لكل جهة · بدون رافعة · الصفقات المفتوحة تُقيَّم بالسعر الحي.</div>
+      <div class="note" style="margin-top:10px">القواعد: رصيد <b class="num">$1,000</b> · <b class="num">$100</b> لكل إشارة (نصفها عند E1 ونصفها عند E2) · عمولة <b class="num">0.1%</b> لكل جهة · بدون رافعة · الصفقات المفتوحة تُقيَّم بالسعر الحي · الربح محسوب على <b>سعر الخروج الفعلي</b> (الستوب المتحرك)، وليس على أعلى هدف لمسه السعر.</div>
       <div class="eyebrow" style="margin:12px 0 0"><span class="dot"></span><span id="ppLine"></span></div></div></div>
     <div class="kgrid" id="ppK"></div>
     <section class="panel" style="margin-bottom:12px"><div class="ph"><span class="n">01</span><span class="t">EQUITY CURVE</span><span class="ar">منحنى الرصيد</span><span class="r"><span class="chip live">REAL CANDLES</span></span></div><canvas id="cvEq" style="height:240px;padding:0 10px 10px"></canvas></section>
@@ -132,7 +133,7 @@ let lroot = null, labCache = null, labAt = 0;
 const SESS = h => h < 8 ? 'Asia' : h < 14 ? 'Europe' : h < 21 ? 'US' : 'Late US';
 function stats(list) {
   const ent = list.filter(r => r.entered), res = ent.filter(r => r.win != null), wins = res.filter(r => r.win);
-  const cl = ent.filter(r => r.result === 'closed').map(r => r.gain - FEE);
+  const cl = ent.filter(r => r.result === 'closed').map(r => realG(r) - FEE);
   const exp = cl.length ? cl.reduce((a, b) => a + b, 0) / cl.length : null;
   const sd = cl.length > 1 ? Math.sqrt(cl.reduce((a, b) => a + (b - exp) ** 2, 0) / (cl.length - 1)) : null;
   const h = wins.filter(r => r.tp1_t).map(r => hrs(r.t, r.tp1_t));
@@ -166,7 +167,7 @@ function ruleSearch(data) {
   const btcSets = [['', null], ['BTC صاعد 24س', r => r.btc24 != null && r.btc24 >= 0]];
   const ev = (rule, set) => {
     const L = set.filter(rule); if (!L.length) return null;
-    const w = L.filter(r => r.win).length, cl = L.filter(r => r.result === 'closed').map(r => r.gain - FEE);
+    const w = L.filter(r => r.win).length, cl = L.filter(r => r.result === 'closed').map(r => realG(r) - FEE);
     const exp = cl.length ? cl.reduce((a, b) => a + b, 0) / cl.length : null;
     const sd = cl.length > 1 ? Math.sqrt(cl.reduce((a, b) => a + (b - exp) ** 2, 0) / (cl.length - 1)) : 0;
     const h = median(L.filter(r => r.win && r.tp1_t).map(r => hrs(r.t, r.tp1_t)));
@@ -203,7 +204,7 @@ function auc(y, p) {
   return pos && neg ? (sum - pos * (pos + 1) / 2) / (pos * neg) : null;
 }
 // label = the trade closed in profit after fees (what actually matters), not merely "touched TP1"
-const LBL = r => (r.gain - FEE > 0 ? 1 : 0);
+const LBL = r => (realG(r) - FEE > 0 ? 1 : 0);
 function model(data) {
   const ok = data.filter(r => r.entered && r.result === 'closed').sort((a, b) => a.t - b.t);
   if (ok.length < 80) return null;
