@@ -45,7 +45,7 @@ function render() {
     <div class="sl" style="margin:12px 0 8px">الفريمات</div>
     <div class="pats">${TFS.map(([f, n]) => `<label class="chip"><input type="checkbox" data-tf="${f}"${(c.timeframes || ['1h']).includes(f) ? ' checked' : ''}><span>${n}</span></label>`).join('')}</div>
     <div class="sh" style="margin:6px 0 4px">كل فريم إضافي يزيد عمل البوت (مناسب لكولاب؛ على السيرفر يُفضّل الساعة فقط)</div>
-    ${row('أقل قوة للنموذج', 'من 7 (مؤشر صهيب V32) — كلما زادت قلّت الإشارات', sel('min_strength', c.min_strength, [0, 1, 2, 3, 4, 5, 6, 7].map(x => [x, x + ' / 7'])))}
+    ${row('أقل قوة للنموذج', 'من 8 (مؤشر صهيب V47) — كلما زادت قلّت الإشارات', sel('min_strength', c.min_strength, [0, 1, 2, 3, 4, 5, 6, 7, 8].map(x => [x, x + " / 8"])))}
     ${row('أقل ستوب', '% من متوسط الدخول', num('min_stop_loss', c.min_stop_loss, 0.1, 0, 50, '%'))}
     ${row('أعلى ستوب', '% من متوسط الدخول', num('max_stop_loss', c.max_stop_loss, 0.1, 0.1, 50, '%'))}
     ${row('أقل عائد/مخاطرة', 'للهدف الأول', sel('minimum_rrr', c.minimum_rrr, [['All Ratios', 'أي نسبة'], ['1:1', '1 : 1'], ['1.5:1', '1.5 : 1'], ['2:1', '2 : 1']]))}

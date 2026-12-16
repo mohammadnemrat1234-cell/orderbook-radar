@@ -1,6 +1,6 @@
 /*!
- * Suhaib Harmonic Strategy Indicator — V32 engine (JavaScript port).
- * Line-by-line port of the Python V32 engine used by the Telegram bot, so the website
+ * Suhaib Harmonic Strategy Indicator — V47 engine (JavaScript port).
+ * Line-by-line port of the Python V47 engine used by the Telegram bot, so the website
  * computes exactly the same patterns from the same Binance candles.
  * No randomness, no network access here: candles in -> patterns out.
  */
@@ -70,15 +70,17 @@ function makePrice(tick) {
   };
 }
 
+
 /* ---------- settings ---------- */
 function Settings(o) {
   const s = Object.assign({
     calculated_bars: 800, lookback: 400, major: 8, minor: 2, max_a: 16, rsi_length: 14,
     macd_fast: 12, macd_slow: 26, macd_signal: 9, ob_length: 5, ob_keep: 25, mitigation: 'Wick',
-    max_active: 120, max_draw: 20, tick_size: null, visible: NAMES.slice(), overlap_mode: 'Show All Patterns',
+    max_active: 120, max_draw: 30, tick_size: null, visible: NAMES.slice(), overlap_mode: 'Show All Patterns',
     lightning_bolt_prz: 'PRZ Only', patterns_type: 'Bullish Patterns', minimum_rrr: '1:1',
-    min_stop_loss: 1., max_stop_loss: 4., stop_loss: 'Show', pattern_label: 'Show', min_strength: 1,
-    prospective_threshold: 1., statuses: ['Prospective', 'Active (Entry Valid)'], best_fib_only: true,
+    min_stop_loss: 1., max_stop_loss: 4., stop_loss_method: 'Classic', stop_loss_type: 'Candle Close',
+    trailing_type: '2-Target Trailing', entry1_as_target: true, min_strength: 1,
+    prospective_threshold: 1., statuses: ['Prospective', 'Active (Entry Valid)'], high_precision_only: false,
   }, o || {});
   if (s.min_stop_loss > s.max_stop_loss) { const t = s.min_stop_loss; s.min_stop_loss = s.max_stop_loss; s.max_stop_loss = t; }
   s.price = makePrice(s.tick_size);
@@ -89,20 +91,24 @@ function Settings(o) {
 class Pattern {
   constructor(f) { Object.assign(this, {
     hit: false, di: null, dl: null, xd: false, bd: false, mac: false, xb: false, fib_accurate: false, trend: false,
+    trend_line: null, early_trend_line: null, early_trend: false, strength_window_ended: false,
+    fvg_zone: null, early_fvg_zone: null, reversal: false, reversal_bar: null, reversal_low: null,
+    tlb: false, breakout_broken: false, tlb_break_bar: null, tlb_renew_from: null, tlb_required_peak: null,
+    tlb_required_peak_price: null, tlb_before_entry: false, tlb_close: null, tlb_window_ended: false, breakout_line: null,
     best_tp: 0, support: null, primary1: null, primary2: null, early1: null, early2: null, early_sl: null,
     fixed_d: null, time_end: null, chosen: 0, second: false, recovery: false, closed_bar: null, final_status: '',
-    formed_bar: null, bearish: false, prz_freeze_bar: null, trend_line: null, early_trend_line: null,
-    fvg_zone: null, early_fvg_zone: null, reversal: false }, f); }
+    formed_bar: null, bearish: false, prz_freeze_bar: null }, f); }
   clone(changes) { const c = Object.create(Pattern.prototype); Object.assign(c, this, changes || {}); return c; }
   get name() { return NAMES[this.kind]; }
   get strength_items() {
     return [['RSI', !!(this.xd || this.bd || this.xb)], ['MACD', !!this.mac], ['OB', this.support != null], ['FVG', this.fvg_zone != null],
-      ['FIB', !!this.fib_accurate], ['TL', !!this.trend], ['REV', !!this.reversal]];
+      ['FIB', !!this.fib_accurate], ['TL', !!this.trend], ['TLB', !!this.tlb], ['REV', !!this.reversal]];
   }
   get score() { return this.strength_items.reduce((n, v) => n + (v[1] ? 1 : 0), 0); }
   get closed() { return this.closed_bar != null; }
   get category() {
-    if (this.closed) return 'Closed';
+    if (this.closed) return this.final_status === 'Closed after entry 1 target (0%)' ? 'Closed (Break-even)'
+      : this.final_status.startsWith('SL hit') ? 'Closed (Loss)' : 'Closed (Profit)';
     if (this.hit) return (this.best_tp || this.recovery) ? 'Active (Targets Hit)' : 'Active (Entry Valid)';
     return 'Prospective';
   }
@@ -118,8 +124,9 @@ class Pattern {
     if (this.recovery) return `Entry 1 target hit (${pct2(this.gain(this.e1))})`;
     return this.second ? 'Reached (Entry 2)' : 'Reached (Entry 1)';
   }
-  trail() {
-    if (this.best_tp >= 3) return this.targets[this.best_tp - 3];
+  trail(cfg) {
+    const lag = cfg && cfg.trailing_type === '1-Target Trailing' ? 1 : 2;
+    if (this.best_tp > lag) return this.targets[this.best_tp - lag - 1];
     if (this.best_tp >= 1) return this.e1;
     return this.recovery ? this.e2 : null;
   }
@@ -172,12 +179,10 @@ function display_pattern(p, cfg) {
   const [main, alt] = display_zones(p, cfg);
   if (p.kind === 7 && p.chosen === 0 && !main && alt)
     return p.clone({ chosen: 2, e1: p.early1, e2: p.early2, sl: p.early_sl, targets: [p.primary1].concat(p.targets.slice(0, 6)),
-      trend_line: p.early_trend_line, trend: !!(p.early_trend_line && p.early_trend_line[4]), fvg_zone: p.early_fvg_zone });
+      trend_line: p.early_trend_line, trend: p.early_trend, fvg_zone: p.early_fvg_zone });
   return p;
 }
-function status_visible(p, cfg) {
-  return cfg.statuses.includes(p.category) && (p.hit || p.closed || cfg.statuses.includes('Active (Entry Valid)'));
-}
+function status_visible(p, cfg) { return cfg.statuses.includes(p.category); }
 function same_d(a, b) { return Math.abs(a - b) <= EPS * 16 * Math.max(Math.abs(a), Math.abs(b)); }
 function shape(p) {
   let v = [p.a, p.b, p.c].concat(p.xi != null ? [p.x] : []);
@@ -188,6 +193,21 @@ function strength_rank(item) {
   const [i, p, s] = item;
   return [p.score, s[3] - s[2], p.formed_bar != null ? p.formed_bar : p.born, p.born, i];
 }
+const RETRACEMENT_REFS = [.382, .5, .618, .707, .786, .886];
+function ratio_precise(value, refs) {
+  return value > 0 && Number.isFinite(value) && refs.some(r => Math.abs(value - r) < .05 * r - EPS * 8 * Math.max(value, r));
+}
+function fibonacci_accurate(p) {
+  const ab = p.a - p.b, bc = p.c - p.b;
+  if (Math.min(ab, bc) <= 0) return false;
+  if (p.kind === 7) return ratio_precise(bc / ab, RETRACEMENT_REFS);
+  if (p.xi == null) return false;
+  const xa = p.a - p.x, cd = p.c - p.e1;
+  if (Math.min(xa, cd) <= 0) return false;
+  const [br, cr, , ir] = FIT_REFS[p.kind];
+  return ratio_precise(ab / xa, br) && ratio_precise(bc / ab, ir || RETRACEMENT_REFS) && ratio_precise((p.a - p.e1) / xa, [p.ratio_d]) && ratio_precise(cd / bc, cr);
+}
+// kept for the website's research views (log-distance from the reference ratios)
 function fib_error(p) {
   if (p.kind === 7) {
     const ab = p.a - p.b, cd = p.c - p.primary1;
@@ -201,10 +221,8 @@ function fib_error(p) {
   const main = 2 * err(ab / xa, br) + 2 * err(cd / bc, cr);
   return ir ? (main + err(bc / ab, ir)) / 5 : (main + w * err(cd / ab, ar)) / (4 + w);
 }
-function fib_better(a, b) {
-  const ea = fib_error(a[1]), eb = fib_error(b[1]);
-  if (ea !== eb && (!Number.isFinite(ea) || !Number.isFinite(eb) || Math.abs(ea - eb) > 1e-12)) return ea < eb;
-  return cmpTuple(strength_rank(a), strength_rank(b)) > 0;
+function original_stop_hit(p, c, cfg) {
+  return cfg.stop_loss_type === 'Touch' ? c.low <= p.sl : (c.closed && c.close < p.sl);
 }
 function overlap_limit(s, keep, limit) {
   const [a, b, lo, hi] = s; const clips = [];
@@ -229,13 +247,177 @@ function overlap_limit(s, keep, limit) {
 function divergence(p, r, d, dr) {
   return p != null && r != null && dr != null && ((d < p && dr > r) || (d > p && dr < r));
 }
-function stop_price(e1, e2, support_low, cfg) {
-  const w = e1 - e2;
-  const pct = pyRound10(100 * w / Math.abs(e2));
-  const factor = pct < 4 ? .5 : pct <= 5 ? .4 : 1 / 3;
-  const dist = support_low == null ? w * factor : Math.max(w / 3, Math.min(w / 2, e2 - support_low));
-  return cfg.price(e2 - dist);
+function stop_price(e1, e2, support_low, cfg, kind, origin, span, r2, atr) {
+  if (kind === undefined) kind = 1;
+  if (r2 === undefined) r2 = 1.;
+  const t = cfg.tick_size;
+  const down = v => t ? Math.floor(v / t + EPS * 8 * Math.max(1, Math.abs(v / t))) * t : v;
+  const up = v => t ? Math.ceil(v / t - EPS * 8 * Math.max(1, Math.abs(v / t))) * t : v;
+  if (cfg.stop_loss_method === 'Adaptive ATR') return atr != null && atr > 0 ? down(e2 - .5 * atr) : NaN;
+  if (kind === 5 || kind === 6) return cfg.price(origin - 2 * span);
+  const w = e1 - e2, pct = pyRound10(100 * w / Math.abs(e2)), floor = e2 - .01 * Math.abs(e2);
+  let base = cfg.price(Math.min(e2 - w * (pct <= 4 ? .5 : pct < 10 ? .4 : .333), floor));
+  if (base > floor) base = down(floor);
+  if (cfg.stop_loss_method !== 'Below OBs' || support_low == null || support_low >= base || origin == null) return base;
+  let ratio = null;
+  if (kind === 7) {
+    const j = BOLT_FIB.findIndex(r => Math.abs(r - r2) < 1e-10);
+    ratio = (0 <= j && j < BOLT_FIB.length - 1) ? BOLT_FIB[j + 1] : null;
+  } else if (kind === 1 || ((kind === 0 || kind === 4) && r2 === 1)) ratio = 1.13;
+  else if (kind === 2 || ((kind === 0 || kind === 4) && r2 === 1.272)) ratio = 1.414;
+  else if (kind === 3) ratio = 1.5;
+  if (ratio == null) return base;
+  const cap = origin - ratio * span;
+  if (cap >= base) return base;
+  let edge = down(support_low);
+  if (t && edge >= support_low) edge -= t;
+  return Math.min(base, up(Math.max(cap, edge)));
 }
+function atr_series(bars, n) {
+  n = n || 14; const out = []; let acc = 0., prev = null;
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    const tr = i ? Math.max(b.high - b.low, Math.abs(b.high - bars[i - 1].close), Math.abs(b.low - bars[i - 1].close)) : b.high - b.low;
+    if (b.closed) {
+      if (prev == null) { acc += tr; if (i === n - 1) prev = acc / n; }
+      else prev = (prev * (n - 1) + tr) / n;
+    }
+    out.push(prev);
+  }
+  return out;
+}
+
+/* ---------- V46/V47 trendline breakout (TLB) ---------- */
+const TLB_MIN_TOUCHES = 2, TLB_MIN_LENGTH = 30, TLB_MIN_SPACING = 4, TLB_TOUCH_TOL = .002;
+// t = [first i, second i, first price, slope, touches, error, last touch, second price, last touch price]
+function tl_level(t, i) { return t[7] + t[3] * (i - t[1]); }
+function above(c, t, i) { return c.closed && Math.min(c.open, c.close) > tl_level(t, i); }
+function below(c, t, i) { return c.closed && Math.max(c.open, c.close) < tl_level(t, i); }
+function contact_error(t, h, j) { const level = tl_level(t, j); return Math.abs(h[j] - level) / Math.max(Math.abs(level), 1e-30); }
+
+class BreakoutTracker {
+  constructor(bars, h, cfg) { this.bars = bars; this.h = h; this.cfg = cfg; this.pivots = []; this.lines = []; this.peak = null; }
+  advance(i) {
+    const q = this.cfg, n = Math.max(1, q.minor), h = this.h, bars = this.bars, floor = Math.max(0, i - q.lookback);
+    this.peak = null;
+    if (!bars[i].closed) return this.lines;
+    let lines = this.lines.filter(t => t[0] >= floor && !above(bars[i], t, i));
+    const pivots = this.pivots.filter(j => j >= floor); const j = i - n;
+    if (j >= floor && pivot(h, j, n, n)) {
+      this.peak = [j, h[j]];
+      lines = lines.map(t => {
+        const err = contact_error(t, h, j);
+        return (j - t[6] >= TLB_MIN_SPACING && err <= TLB_TOUCH_TOL) ? [t[0], t[1], t[2], t[3], t[4] + 1, t[5] + err, j, t[7], h[j]] : t;
+      });
+      for (const a of pivots) {
+        if (j - a < TLB_MIN_SPACING || h[j] >= h[a]) continue;
+        const t = [a, j, h[a], (h[j] - h[a]) / (j - a), 2, 0., j, h[j], h[j]];
+        let bad = false;
+        for (let k = a + 1; k <= i; k++) {
+          if (k <= j) { const lv = tl_level(t, k); if (bars[k].close > lv + EPS * 32 * Math.max(Math.abs(lv), Math.abs(bars[k].close))) { bad = true; break; } }
+          else if (above(bars[k], t, k)) { bad = true; break; }
+        }
+        if (bad) continue;
+        let last = a, count = 2, err = 0.;
+        for (const k of pivots) {
+          if (k <= a || k >= j || k - last < TLB_MIN_SPACING || j - k < TLB_MIN_SPACING) continue;
+          const d = contact_error(t, h, k);
+          if (d <= TLB_TOUCH_TOL) { count += 1; err += d; last = k; }
+        }
+        if (count >= TLB_MIN_TOUCHES) lines.push([t[0], t[1], t[2], t[3], count, err, j, h[j], h[j]]);
+      }
+      pivots.push(j);
+    }
+    this.lines = lines; this.pivots = pivots;
+    return lines;
+  }
+}
+function breakout_geometry(p, i, q) {
+  const z = display_zones(p, q);
+  const early = p.kind === 7 && (p.chosen === 2 || (!p.hit && !z[0] && z[1]));
+  const d = (p.kind === 7 && !early) ? p.fixed_d : (p.di != null ? p.di : i);
+  const dp = early && !p.hit ? p.early1 : p.e1;
+  if (d == null || d <= p.ci || dp == null || !Number.isFinite(dp) || dp >= p.c) return null;
+  return [(dp - p.c) / (d - p.ci), Math.max(TLB_MIN_SPACING, Math.ceil((Math.max(p.ai + 1, p.di != null ? p.di : i) - p.ai) * TLB_MIN_LENGTH / 100))];
+}
+function eligible_tlb(t, p, i, g, renew_from, required_peak) {
+  if (renew_from === undefined) renew_from = null;
+  if (required_peak === undefined) required_peak = null;
+  if (!(t && g && t[0] >= p.ci && t[1] < i && t[1] - t[0] >= g[1] && t[3] < 0 && t[4] >= TLB_MIN_TOUCHES)) return false;
+  if (renew_from != null && !(t[1] >= renew_from)) return false;
+  if (required_peak != null && t[0] !== required_peak && t[1] !== required_peak) return false;
+  const r = t[3] / g[0];
+  return .5 <= r && r <= 1.5;
+}
+function compare_tlb(a, b, g) {
+  const diff = Math.abs(a[3] - g[0]) - Math.abs(b[3] - g[0]), tol = EPS * 32 * Math.max(Math.abs(g[0]), Math.abs(a[3]), Math.abs(b[3]));
+  return (b[4] - a[4]) || (Math.abs(diff) > tol ? diff : 0) || ((b[1] - b[0]) - (a[1] - a[0])) || (a[5] - b[5]) || (b[1] - a[1]);
+}
+function choose_tlb(lines, p, i, q, renew_from, required_peak) {
+  const g = breakout_geometry(p, i, q); let best = null;
+  for (const t of lines) if (eligible_tlb(t, p, i, g, renew_from, required_peak) && (best === null || compare_tlb(t, best, g) < 0)) best = t;
+  return best;
+}
+function same_tlb(a, b) { return !!(a && b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[7] === b[7]); }
+function set_breakout(p, t) {
+  if (!same_tlb(p.breakout_line, t)) { p.tlb = false; p.tlb_before_entry = false; p.tlb_close = null; p.breakout_broken = false; p.tlb_break_bar = null; }
+  p.breakout_line = t;
+}
+function refresh_tlb(p, lines, i, q) {
+  const g = breakout_geometry(p, i, q), old = p.breakout_line, req = p.tlb_required_peak;
+  const best = choose_tlb(lines, p, i, q, p.tlb_renew_from, req);
+  if (!eligible_tlb(old, p, i, g, null, req)) { set_breakout(p, best); return; }
+  if (best === null) return;
+  if (same_tlb(old, best) || (p.tlb_renew_from != null && old[1] < p.tlb_renew_from) || compare_tlb(best, old, g) < 0) set_breakout(p, best);
+}
+function update_tlb(p, bars, i, previous, current, q, peak) {
+  if (p.tlb_window_ended) return;
+  const c = bars[i];
+  if (p.hit && (p.best_tp > 0 || p.closed || c.high >= p.targets[0] || original_stop_hit(p, c, q))) { p.tlb_window_ended = true; return; }
+  if (p.hit && p.di === i && p.tlb && p.tlb_before_entry && p.tlb_close >= p.targets[1]) { p.tlb = false; p.tlb_before_entry = false; }
+  const prior = p.breakout_line, prior_broken = p.breakout_broken, prior_bar = p.tlb_break_bar;
+  if (p.hit) { p.tlb_required_peak = null; p.tlb_required_peak_price = null; }
+  refresh_tlb(p, previous, i, q); const t = p.breakout_line;
+  if (t && c.closed) {
+    if (p.breakout_broken && below(c, t, i)) {
+      p.tlb = false; p.tlb_before_entry = false; p.tlb_close = null; p.breakout_broken = false;
+      p.tlb_renew_from = Math.max(p.tlb_renew_from || 0, p.tlb_break_bar != null ? p.tlb_break_bar : i); p.tlb_break_bar = null;
+    } else if (above(c, t, i)) {
+      if (!p.breakout_broken) { p.breakout_broken = true; p.tlb_break_bar = i; }
+      if (!p.tlb && (!p.hit ? c.close < p.targets[1] : i > p.di)) { p.tlb = true; p.tlb_before_entry = !p.hit; p.tlb_close = c.close; }
+    }
+  }
+  if (c.closed) {
+    if (!p.hit && peak) {
+      const [j, v] = peak;
+      const after = p.tlb_break_bar != null ? p.tlb_break_bar : p.tlb_renew_from != null ? p.tlb_renew_from : i;
+      const last_price = u => (u.length > 8 ? u[8] : bars[u[6]].high);
+      const higher = !!(t && (p.breakout_broken || p.tlb_renew_from != null) && j >= after && j > t[6] && v > last_price(t))
+        || !!(prior_broken && prior && j >= (prior_bar != null ? prior_bar : i) && j > prior[6] && v > last_price(prior));
+      const pending = p.tlb_required_peak != null && j > p.tlb_required_peak && v > p.tlb_required_peak_price;
+      if (higher || pending) { p.tlb_required_peak = j; p.tlb_required_peak_price = v; p.tlb_renew_from = null; set_breakout(p, null); }
+    }
+    refresh_tlb(p, current, i + 1, q);
+  }
+}
+
+/* ---------- V41+ supporting trendline (revocable point) ---------- */
+function support_level(t, i) { return t[1] + (t[3] - t[1]) * (i - t[0]) / (t[2] - t[0]); }
+function support_in_band(t, d, e1, sl) {
+  if (!t || !t[4] || t[6] >= d) return false;
+  const v = support_level(t, d), tol = EPS * 32 * Math.max(Math.abs(v), Math.abs(e1), Math.abs(sl));
+  return sl - tol <= v && v <= e1 + tol;
+}
+function support_point(point, c, t, i) {
+  if (!t) return false;
+  if (!c.closed) return !!point;
+  const v = support_level(t, i);
+  return c.close > v ? true : c.close < v ? false : !!point;
+}
+function update_macd(p, c, up, down) {
+  if (!p.strength_window_ended && c.closed) { if (down) p.mac = false; else if (up) p.mac = true; }
+}
+
 function targets(kind, r1, c, e1, cfg) {
   const ratios = (kind === 0 && r1 === .786) ? GARTLEY_TP : NORMAL_TP;
   return ratios.map(r => cfg.price(e1 + (c - e1) * r));
@@ -276,7 +458,7 @@ function validCandle(c) {
 
 /* ---------- engine ---------- */
 class Engine {
-  constructor(candles, cfg, bearish, extended_bolt, windowBars) {
+  constructor(candles, cfg, bearish, extended_bolt, windowBars, extended_harmonics) {
     this.bearish = !!bearish; this.cfg = cfg; this.windowBars = windowBars || 0;
     this.original = candles.slice(-cfg.calculated_bars);
     this.candles = this.bearish
@@ -288,9 +470,12 @@ class Engine {
     const ef = ema(cl, cfg.macd_fast), es = ema(cl, cfg.macd_slow);
     const m = ef.map((a, k) => a - es[k]); const sig = ema(m, cfg.macd_signal);
     this.mac = m.length ? [false].concat(m.slice(1).map((_, k) => m[k + 1] > sig[k + 1] && m[k] <= sig[k])) : [];
-    this.seeds = []; this.blocks = []; this.active = []; this.extra_x = []; this.gaps = []; this.previous_gaps = [];
+    this.mac_opposite = m.length ? [false].concat(m.slice(1).map((_, k) => m[k + 1] < sig[k + 1] && m[k] >= sig[k])) : [];
+    this.seeds = []; this.late_seeds = []; this.blocks = []; this.active = []; this.extra_x = []; this.gaps = []; this.previous_gaps = [];
     this.trend_cache = new Map(); this.direction = 0;
-    this.major_lows = new Set(); this.major_highs = new Set(); this.extended_bolt = !!extended_bolt;
+    this.atr = cfg.stop_loss_method === 'Adaptive ATR' ? atr_series(this.candles) : null;
+    this.breakout_tracker = new BreakoutTracker(this.candles, this.h, cfg); this.previous_breakout = []; this.current_breakout = [];
+    this.major_lows = new Set(); this.major_highs = new Set(); this.extended_bolt = !!extended_bolt; this.extended_harmonics = !!extended_harmonics;
   }
   positive(p) { return this.bearish ? p < 0 : p > 0; }
   support(e1, e2) {
@@ -301,7 +486,13 @@ class Engine {
     }
     return best;
   }
-  // V32: one valid rising support line crossing E1..SL at D (closest to the band centre, newest anchors)
+  stop_support(e1, e2) {
+    if (this.cfg.stop_loss_method !== 'Below OBs') return null;
+    let m = null;
+    for (const o of this.blocks) if (o.bull && o.top >= e2 && o.bot <= e1 && (m === null || o.bot < m)) m = o.bot;
+    return m;
+  }
+  // one valid rising support line crossing E1..SL at D (closest to the band centre, newest anchors)
   trend_between(e1, sl, d, i) {
     const cutoff = Math.min(d, i), n = this.cfg.minor, start = Math.max(0, cutoff - this.cfg.lookback);
     if (!this.trend_cache.has(cutoff)) {
@@ -326,9 +517,26 @@ class Engine {
       const price = v2 + slope * (d - k), tol = EPS * 32 * Math.max(Math.abs(price), Math.abs(e1), Math.abs(sl));
       if (price > e1 + tol || price < sl - tol) continue;
       const key = [Math.abs(price - (e1 + sl) / 2), -k, -j];
-      if (rank === null || cmpTuple(key, rank) < 0) { rank = key; best = [j, v, d, price, true]; }
+      if (rank === null || cmpTuple(key, rank) < 0) { rank = key; best = [j, v, d, price, true, '#22C55E', k]; }
     }
     return best;
+  }
+  update_trend(p, i, was_hit) {
+    const c = this.candles[i];
+    if (!was_hit && p.hit && p.kind === 7 && p.chosen === 2) { p.trend_line = p.early_trend_line; p.trend = p.early_trend; }
+    if (p.strength_window_ended) return;
+    const d = (p.kind === 7 && p.chosen !== 2) ? p.fixed_d : (p.hit ? p.di : i);
+    const zone = (line, point, e1, sl, anchor, can_select) => {
+      if (can_select && !support_in_band(line, anchor, e1, sl)) {
+        line = this.trend_between(e1, sl, anchor, i); point = !!line;
+        const j = c.closed ? i : i - 1;
+        if (line && j >= 0) point = support_point(point, this.candles[j], line, j);
+      }
+      return [line, support_point(point, c, line, i)];
+    };
+    [p.trend_line, p.trend] = zone(p.trend_line, p.trend, p.e1, p.sl, d, !was_hit);
+    if (p.kind === 7 && !p.hit && p.early1 != null) [p.early_trend_line, p.early_trend] = zone(p.early_trend_line, p.early_trend, p.early1, p.early_sl, i, true);
+    else { p.early_trend_line = null; p.early_trend = false; }
   }
   update_gaps(i) {
     const c = this.candles[i]; this.previous_gaps = this.gaps;
@@ -347,6 +555,11 @@ class Engine {
   reversal(i) {
     const c = this.candles[i], body = Math.abs(c.close - c.open), rg = c.high - c.low;
     if (!c.closed || rg <= 0) return false;
+    if (i >= 2) {
+      const group = this.candles.slice(i - 2, i + 1);
+      if (group.every((b, j) => b.closed && b.high > b.low && b.close > b.open && b.close - b.open >= .6 * (b.high - b.low) && b.high - b.close <= .2 * (b.high - b.low)
+        && (j === 0 || (group[j - 1].open <= b.open && b.open <= group[j - 1].close && group[j - 1].close < b.close)))) return true;
+    }
     if (rg * .05 <= body && body <= rg / 3 && Math.min(c.open, c.close) - c.low >= 2 * body && c.high - Math.max(c.open, c.close) <= body * .5) return true;
     if (i >= 1) {
       const p = this.candles[i - 1];
@@ -389,7 +602,7 @@ class Engine {
   }
   update(p, i) {
     if (p.closed) return true;
-    const c = this.candles[i];
+    const cfg = this.cfg, c = this.candles[i];
     if (p.kind === 7 && !p.hit && i >= p.fixed_d) { p.early1 = p.early2 = p.early_sl = null; }
     if (!p.hit && (c.high >= p.c || (p.kind === 7 && i > p.time_end))) return false;
     const newly_ready = !p.ready;
@@ -399,7 +612,6 @@ class Engine {
     }
     if ((p.kind === 5 || p.kind === 6) && !p.hit && (newly_ready ? c.close : c.high) >= p.b) return false;
     const was_hit = p.hit;
-    if (!p.mac && p.ready && p.best_tp === 0 && this.mac[i]) p.mac = true;
     if (!p.hit) {
       let enter = p.kind !== 7 && c.low <= p.e1;
       if (p.kind === 7) {
@@ -413,10 +625,10 @@ class Engine {
       }
       if (enter) { p.hit = true; p.di = i; }
     }
+    if (p.hit && (p.best_tp > 0 || c.high >= p.targets[0] || original_stop_hit(p, c, cfg))) p.strength_window_ended = true;
+    if (!was_hit || !p.strength_window_ended) this.update_trend(p, i, was_hit);
+    update_macd(p, c, this.mac[i], this.mac_opposite[i]);
     if (!was_hit) {
-      const d = (p.kind === 7 && p.chosen !== 2) ? p.fixed_d : (p.hit ? p.di : i);
-      p.trend_line = this.trend_between(p.e1, p.sl, d, i); p.trend = !!(p.trend_line && p.trend_line[4]);
-      p.early_trend_line = (!p.hit && p.early1 != null) ? this.trend_between(p.early1, p.early_sl, i, i) : null;
       p.fvg_zone = this.matching_gap(p.e1, p.e2, p.hit ? this.previous_gaps : this.gaps);
       p.early_fvg_zone = (!p.hit && p.early1 != null) ? this.matching_gap(p.early1, p.early2, this.gaps) : null;
     }
@@ -424,16 +636,14 @@ class Engine {
     if (p.hit) {
       const later = was_hit && i > p.di, prev = p.best_tp;
       const prior_recovery = p.recovery, prior_second = p.second;
-      const trail = prev ? p.trail() : null;
-      if (!p.reversal && prev === 0 && c.high < p.targets[0] && c.close >= p.sl && this.reversal(i)) p.reversal = true;
-      if (c.closed && c.close < p.sl) {
+      const trail = prev ? p.trail(cfg) : null;
+      if (original_stop_hit(p, c, cfg)) {
         p.second = true;
-        const g = p.gain(c.close);
-        p.finish(i, `SL hit (${pct2(g)})`, g);
+        const px = cfg.stop_loss_type === 'Touch' ? p.sl : c.close, g = p.gain(px);
+        p.finish(i, `SL hit (${pct2(g)})`, g, cfg.stop_loss_type === 'Touch' ? Math.min(c.open, p.sl) : c.close);
       } else if (later && trail != null && c.low <= trail) {
-        const tx = Math.min(c.open, trail);
-        p.finish_tp(i, tx);
-      } else if (later && prior_recovery && prev === 0 && c.low <= p.e2) {
+        p.finish_tp(i, Math.min(c.open, trail));
+      } else if (later && cfg.entry1_as_target && prior_recovery && prev === 0 && c.low <= p.e2) {
         p.finish(i, 'Closed after entry 1 target (0%)', 0, Math.min(c.open, p.e2));
       } else {
         if (c.low <= p.e2) p.second = true;
@@ -443,20 +653,25 @@ class Engine {
           p.bd = divergence(p.b, p.rb, c.low, this.rsi[i]);
         }
         const progress = (later && (prior_second || !p.second)) ? c.high : c.close;
-        if (p.second && progress >= p.e1) p.recovery = true;
+        if (cfg.entry1_as_target && p.second && progress >= p.e1) p.recovery = true;
         for (let k = 7; k > 0; k--) {
           if (progress >= p.targets[k - 1]) { p.best_tp = Math.max(p.best_tp, k); break; }
         }
         if (p.best_tp === 7) p.finish_tp(i, p.targets[6]);
         else if (later && p.best_tp > prev && p.best_tp >= 1) {
-          if (c.close <= p.trail()) p.finish_tp(i, c.close);
-        } else if (later && !prior_recovery && p.recovery && p.best_tp === 0 && c.close <= p.e2) {
+          if (c.close <= p.trail(cfg)) p.finish_tp(i, c.close);
+        } else if (later && cfg.entry1_as_target && !prior_recovery && p.recovery && p.best_tp === 0 && c.close <= p.e2) {
           p.finish(i, 'Closed after entry 1 target (0%)', 0, c.close);
         }
         if (p.best_tp >= 1 && p.tp1_bar == null) p.tp1_bar = i;
         if (p.second && p.e2_bar == null) p.e2_bar = i;
       }
+      if (c.closed && p.best_tp === 0) {
+        if (p.reversal && i > p.reversal_bar && c.close < p.reversal_low) { p.reversal = false; p.reversal_bar = p.reversal_low = null; }
+        else if (!p.reversal && !p.closed && c.high < p.targets[0] && c.close >= p.sl && this.reversal(i)) { p.reversal = true; p.reversal_bar = i; p.reversal_low = c.low; }
+      }
     }
+    update_tlb(p, this.candles, i, this.previous_breakout, this.current_breakout, cfg, this.breakout_tracker.peak);
     if (p.kind === 7 && p.hit && p.prz_freeze_bar == null && (p.best_tp >= 1 || p.closed)) p.prz_freeze_bar = i;
     return true;
   }
@@ -466,11 +681,10 @@ class Engine {
     const origin = kind === 7 ? s.c : s.a;
     const e1 = cfg.price(origin - r1 * span), e2 = cfg.price(origin - r2 * span);
     if (!(e1 > e2 && this.positive(e1) && this.positive(e2) && e1 < s.b)) return;
-    const ob = this.support(e1, e2);
-    let sl = stop_price(e1, e2, ob ? ob.bot : null, cfg);
+    const atr = this.atr && i ? this.atr[i - 1] : null;
+    const ob = this.support(e1, e2), sl = stop_price(e1, e2, this.stop_support(e1, e2), cfg, kind, origin, span, r2, atr);
     const crab = kind === 5 || kind === 6;
     const gate = crab ? s.a - 1.272 * (s.a - x) : s.c - cfg.prospective_threshold * (s.c - s.b);
-    if (crab) sl = cfg.price(s.a - 2 * span);
     if (!(this.positive(sl) && sl < e2)) return;
     const pool = alternative ? this.extra_x : this.active;
     const duplicate = pool.find(p => p.kind === kind && p.bi === s.bi && p.ci === s.ci && (!alternative || p.xi === xi)) || null;
@@ -484,14 +698,13 @@ class Engine {
       support: ob, formed_bar: crab ? null : i, bearish: this.bearish });
     p.primary1 = e1; p.primary2 = e2;
     p.xb = kind !== 7 && xi != null && divergence(x, rx, s.b, s.rb);
-    p.fib_accurate = fib_error(p) <= Math.log(1.05) + 1e-12;
+    p.fib_accurate = fibonacci_accurate(p);
     if (kind === 7) {
       const span_t = s.ci - s.ai;
       p.fixed_d = s.bi + span_t; p.time_end = s.bi + Math.floor(1.382 * span_t + .5) + 4;
       const alt1 = cfg.price(s.c - 1.272 * (s.a - s.b)), alt2 = cfg.price(s.c - 1.618 * (s.a - s.b));
       if (alt1 > alt2 && this.positive(alt1) && this.positive(alt2) && alt1 < e1) {
-        const ob2 = this.support(alt1, alt2);
-        const sl2 = stop_price(alt1, alt2, ob2 ? ob2.bot : null, cfg);
+        const sl2 = stop_price(alt1, alt2, this.stop_support(alt1, alt2), cfg, 7, s.c, s.a - s.b, 1.618, atr);
         if (this.positive(sl2) && sl2 < alt2) { p.early1 = alt1; p.early2 = alt2; p.early_sl = sl2; }
       }
     }
@@ -505,7 +718,7 @@ class Engine {
     if (!(ab > 0) || !(bc > 0) || s.ci <= s.bi) return;
     const rc = bc / ab, ordinary = Math.max(s.before_b, s.c) <= s.a;
     const floor = Math.max(0, i - this.cfg.lookback);
-    if (early && floor <= s.ai && s.ai < s.bi && s.bi < s.ci && s.ci < i) {
+    if (early && !this.extended_harmonics && floor <= s.ai && s.ai < s.bi && s.bi < s.ci && s.ci < i) {
       let start = s.ai;
       for (let j = s.ai - 1; j > floor - 1; j--) {
         if (this.l[j] <= s.b || this.major_lows.has(j)) break;
@@ -521,7 +734,7 @@ class Engine {
         }
       }
     }
-    if (this.extended_bolt) return;
+    if (this.extended_bolt && !this.extended_harmonics) return;
     if (s.before_b > s.a || this.h[s.bi] > s.c) return;
     if (s.ai <= floor) return;
     let start = floor;
@@ -529,7 +742,7 @@ class Engine {
     if (start >= s.ai) return;
     const core = argMin(start, s.ai, j => this.l[j]), x0 = this.l[core];
     if (!(x0 < s.b) || !(x0 < s.a) || maxSlice(this.h, core, s.bi + 1) > s.a) return;
-    const xs = [core]; let suffix = Infinity;                 // V32: nearer confirmed major troughs as extra X
+    const xs = [core]; let suffix = Infinity;
     for (let j = s.ai - 1; j > core; j--) {
       const value = this.l[j], leg = value < suffix; suffix = Math.min(suffix, value);
       if (leg && x0 < value && value < s.b && this.major_lows.has(j) && j + this.cfg.major <= i) xs.push(j);
@@ -557,55 +770,65 @@ class Engine {
     return out.sort((u, v) => u.born - v.born);
   }
   step(i) {
-    const cfg = this.cfg;
-    {
-      const c = this.candles[i];
-      const j = i - cfg.major;
-      if (pivot(this.l, j, cfg.major, cfg.major, false)) this.major_lows.add(j);
-      if (this.extended_bolt && pivot(this.h, j, cfg.major, cfg.major, true)) this.major_highs.add(j);
-      this.update_blocks(i); this.update_gaps(i);
-      this.active = this.active.filter(p => this.update(p, i));
-      this.extra_x = this.extra_x.filter(p => this.update(p, i));
-      for (let k = this.seeds.length - 1; k >= 0; k--) {
-        const s = this.seeds[k];
-        if (i - s.ai > cfg.lookback) continue;
-        const breaks = c.low < s.b;
-        if (s.ci != null && s.ci > s.bi && c.high < s.c) {
-          const gate = s.c - cfg.prospective_threshold * (s.c - s.b);
-          const early = !s.scanned_early && c.low <= gate + EPS * 8 * Math.max(Math.abs(c.low), Math.abs(gate));
-          if (early || breaks) this.scan_seed(s, i, early, breaks);
-          if (early) s.scanned_early = true;
-        }
-        if (breaks) {
-          s.bi = i; s.b = c.low; s.rb = this.rsi[i]; s.before_b = Math.max(s.max_seen, c.high); s.ci = null; s.c = null; s.scanned_early = false;
-        } else if (i > s.bi && (s.c == null || c.high > s.c)) { s.ci = i; s.c = c.high; s.scanned_early = false; }
-        s.max_seen = Math.max(s.max_seen, c.high);
+    const cfg = this.cfg, c = this.candles[i];
+    const j = i - cfg.major;
+    if (pivot(this.l, j, cfg.major, cfg.major, false)) this.major_lows.add(j);
+    if (this.extended_bolt && pivot(this.h, j, cfg.major, cfg.major, true)) this.major_highs.add(j);
+    this.previous_breakout = this.current_breakout; this.current_breakout = this.breakout_tracker.advance(i);
+    this.update_blocks(i); this.update_gaps(i);
+    this.active = this.active.filter(p => this.update(p, i));
+    this.extra_x = this.extra_x.filter(p => this.update(p, i));
+    const th = cfg.prospective_threshold;
+    if (th > 1) {
+      const pending = [];
+      for (const s of this.late_seeds) {
+        if (i - s.ai >= cfg.lookback || c.high >= s.c) continue;
+        const gate = s.c - th * (s.c - s.b);
+        if (c.low <= gate + EPS * 8 * Math.max(Math.abs(c.low), Math.abs(gate))) this.scan_seed(s, i, true, false);
+        else pending.push(s);
       }
-      this.seeds = this.seeds.filter(s => i - s.ai <= cfg.lookback);
-      if (pivot(this.h, i - 1, cfg.minor, 1) && c.low < this.h[i - 1])
-        this.seeds.push({ ai: i - 1, a: this.h[i - 1], bi: i, b: c.low, rb: this.rsi[i], max_seen: c.high, before_b: c.high, ci: null, c: null, scanned_early: false });
-      if (this.seeds.length > cfg.max_a) {
-        if (!this.extended_bolt) this.seeds = this.seeds.slice(-cfg.max_a);
-        else {
-          const recent = this.seeds.length - cfg.max_a;
-          this.seeds = this.seeds.filter((seed, k) => k >= recent || this.major_highs.has(seed.ai) || i - seed.ai < cfg.major);
-        }
-      }
-      let live = 0; const keep = [];
-      for (let k = this.active.length - 1; k >= 0; k--) {
-        const p = this.active[k];
-        if (!p.closed) live += 1;
-        if (p.closed || live <= cfg.max_active) keep.push(p);
-      }
-      this.active = keep.reverse();
-      let xlive = 0; const xkeep = [];
-      for (let k = this.extra_x.length - 1; k >= 0; k--) {
-        const p = this.extra_x[k];
-        if (!p.closed) xlive += 1;
-        if (p.closed || xlive <= cfg.max_active) xkeep.push(p);
-      }
-      this.extra_x = xkeep.reverse();
+      this.late_seeds = pending;
     }
+    for (let k = this.seeds.length - 1; k >= 0; k--) {
+      const s = this.seeds[k];
+      if (i - s.ai > cfg.lookback) continue;
+      const breaks = c.low < s.b;
+      if (s.ci != null && s.ci > s.bi && c.high < s.c) {
+        const gate = s.c - th * (s.c - s.b);
+        const early = !s.scanned_early && c.low <= gate + EPS * 8 * Math.max(Math.abs(c.low), Math.abs(gate));
+        if (early || breaks) this.scan_seed(s, i, early, breaks);
+        if (early) s.scanned_early = true;
+        else if (breaks && !s.scanned_early && th > 1) this.late_seeds.push(Object.assign({}, s));
+      }
+      if (breaks) {
+        s.bi = i; s.b = c.low; s.rb = this.rsi[i]; s.before_b = Math.max(s.max_seen, c.high); s.ci = null; s.c = null; s.scanned_early = false;
+      } else if (i > s.bi && (s.c == null || c.high > s.c)) { s.ci = i; s.c = c.high; s.scanned_early = false; }
+      s.max_seen = Math.max(s.max_seen, c.high);
+    }
+    this.seeds = this.seeds.filter(s => i - s.ai <= cfg.lookback);
+    if (pivot(this.h, i - 1, cfg.minor, 1) && c.low < this.h[i - 1])
+      this.seeds.push({ ai: i - 1, a: this.h[i - 1], bi: i, b: c.low, rb: this.rsi[i], max_seen: c.high, before_b: c.high, ci: null, c: null, scanned_early: false });
+    if (this.seeds.length > cfg.max_a) {
+      if (!this.extended_bolt) this.seeds = this.seeds.slice(-cfg.max_a);
+      else {
+        const recent = this.seeds.length - cfg.max_a;
+        this.seeds = this.seeds.filter((seed, k) => k >= recent || this.major_highs.has(seed.ai) || i - seed.ai < cfg.major);
+      }
+    }
+    let live = 0; const keep = [];
+    for (let k = this.active.length - 1; k >= 0; k--) {
+      const p = this.active[k];
+      if (!p.closed) live += 1;
+      if (p.closed || live <= cfg.max_active) keep.push(p);
+    }
+    this.active = keep.reverse();
+    let xlive = 0; const xkeep = [];
+    for (let k = this.extra_x.length - 1; k >= 0; k--) {
+      const p = this.extra_x[k];
+      if (!p.closed) xlive += 1;
+      if (p.closed || xlive <= cfg.max_active) xkeep.push(p);
+    }
+    this.extra_x = xkeep.reverse();
   }
 }
 
@@ -620,24 +843,10 @@ class Result {
         eligible.push([i, p, shape(p)]);
     });
     const mode = cfg.overlap_mode;
-    let keep = []; const groups = new Map();
-    for (const item of eligible) {
-      const p = item[1];
-      const bolt = p.kind === 7;
-      if (!bolt && p.xi == null) { keep.push(item); continue; }
-      const key = bolt ? [p.bearish, 'A', p.ai, p.a, p.fixed_d].join('|') : [p.bearish, 'X', p.xi, p.x].join('|');
-      if (!groups.has(key)) groups.set(key, []);
-      const group = groups.get(key);
-      const d = bolt ? p.primary1 : p.e1;
-      const j = group.findIndex(o => same_d(bolt ? o[1].primary1 : o[1].e1, d));
-      if (j === -1) group.push(item);
-      else if (fib_better(item, group[j])) group[j] = item;
-    }
-    for (const group of groups.values()) keep = keep.concat(group);
-    eligible = (cfg.best_fib_only ? keep : eligible).slice().sort((u, v) => v[0] - u[0]);
+    eligible = eligible.filter(item => !cfg.high_precision_only || item[1].fib_accurate).sort((u, v) => v[0] - u[0]);
     if (mode === 'Show All Patterns') return eligible.slice(0, cfg.max_draw).map(o => o[1]);
     const byRank = eligible.slice().sort((u, v) => -cmpTuple(strength_rank(u), strength_rank(v)));
-    keep = [];
+    const keep = [];
     if (mode === "Don't Repeat Same Pattern") {
       for (const item of byRank) {
         if (!overlap_limit(item[2], keep.filter(o => o[1].kind === item[1].kind), 1)) keep.push(item);
@@ -667,8 +876,8 @@ class Result {
         targets: p.targets.map(v => sg * v), early1: neg(p.early1), early2: neg(p.early2), early_sl: neg(p.early_sl),
         xi: p.xi, ai: p.ai, bi: p.bi, ci: p.ci, born: p.born, di: p.di, formed_bar: p.formed_bar,
         hit: p.hit, best_tp: p.best_tp, closed: p.closed,
-        support: !!p.support, trend: p.trend, mac: p.mac, fib_accurate: p.fib_accurate, divergence: !!(p.xd || p.bd || p.xb),
-        fvg: p.fvg_zone != null, reversal: !!p.reversal, fixed_d: p.fixed_d, time_end: p.time_end, primary1: p.primary1, primary2: p.primary2,
+        support: !!p.support, trend: !!p.trend, mac: p.mac, fib_accurate: p.fib_accurate, divergence: !!(p.xd || p.bd || p.xb),
+        fvg: p.fvg_zone != null, tlb: !!p.tlb, reversal: !!p.reversal, fixed_d: p.fixed_d, time_end: p.time_end, primary1: p.primary1, primary2: p.primary2,
         x_time: ts(p.xi), a_time: ts(p.ai), b_time: ts(p.bi), c_time: ts(p.ci), formed_time: ts(p.formed_bar),
         entry_time: ts(p.di), discovered_time: ts(p.born),
       };
@@ -676,30 +885,33 @@ class Result {
   }
 }
 
+// three replays per direction, merged like the canonical V47 JS: ordinary (+extra X), older Bolts, major-A classical
+function mergeTriple(o, e, k) {
+  const list = o.merged ? o.merged() : o.active.slice();
+  const seen = new Set(list.filter(p => p.kind === 7).map(p => p.bi + ',' + p.ci));
+  for (const p of (e.merged ? e.active : e.active)) { const key = p.bi + ',' + p.ci; if (p.kind === 7 && !seen.has(key)) { list.push(p); seen.add(key); } }
+  const ok = p => p.kind + '|' + p.xi + '|' + p.bi + '|' + p.ci;
+  const have = new Set(list.filter(p => p.kind !== 7).map(ok));
+  for (const p of (k.merged ? k.merged() : k.active)) { const key = ok(p); if (p.kind !== 7 && !have.has(key)) { list.push(p); have.add(key); } }
+  return list;
+}
 function scan(candles, settings) {
   const cfg = settings || Settings(); const results = [];
   for (const bearish of [false, true]) {
     if (cfg.patterns_type === (bearish ? 'Bullish Patterns' : 'Bearish Patterns')) continue;
-    const original = new Engine(candles, cfg, bearish, false).run();
-    const extra = new Engine(candles, cfg, bearish, true).run();
-    const seen = new Set(original.active.filter(p => p.kind === 7).map(p => p.bi + ',' + p.ci));
-    for (const p of extra.active) {
-      const key = p.bi + ',' + p.ci;
-      if (p.kind === 7 && !seen.has(key)) { original.active.push(p); seen.add(key); }
-    }
-    results.push(original);
+    const o = new Engine(candles, cfg, bearish, false), e = new Engine(candles, cfg, bearish, true), k = new Engine(candles, cfg, bearish, true, 0, true);
+    for (let i = 0; i < o.candles.length; i++) { o.step(i); e.step(i); k.step(i); }
+    results.push({ candles: o.original, active: mergeTriple(o, e, k), blocks: o.blocks });
   }
   const all = [].concat(...results.map(r => r.active)).sort((u, v) => u.born - v.born);
   return new Result(results[0].candles, all, [].concat(...results.map(r => r.blocks)), cfg);
 }
 
-
 /* ---------- replay: what the live bot would have alerted, bar by bar, and how each signal ended ----------
- * One pass over all candles with both engines stepped together. At every bar i the set of patterns is
+ * One pass over all candles with all engines stepped together. At every bar i the set of patterns is
  * restricted to what a live 800-bar window ending at i contains (patterns born inside it, order blocks it
  * could hold), then the bot's own display filter decides the alerts formed on bar i.
- * Validated against a true sliding-window scan (see tests). Outcomes are read from the indicator's own
- * trade lifecycle (entry, SL on close, targets, trailing) as the following candles arrive. */
+ * Outcomes are read from the indicator's own trade lifecycle as the following candles arrive. */
 function atrPct(c, i, n) {
   let s = 0, k0 = Math.max(1, i - n + 1), m = 0;
   for (let k = k0; k <= i; k++) { s += Math.max(c[k].high - c[k].low, Math.abs(c[k].high - c[k - 1].close), Math.abs(c[k].low - c[k - 1].close)); m++; }
@@ -716,24 +928,19 @@ function replay(candles, cfg, opts) {
   const from = Math.max(W - 1, opts.from || 0);
   const longCfg = Object.assign({}, cfg, { calculated_bars: N });
   const dirs = [false, true].filter(b => cfg.patterns_type !== (b ? 'Bullish Patterns' : 'Bearish Patterns'));
-  const pairs = dirs.map(b => [new Engine(candles, longCfg, b, false, W), new Engine(candles, longCfg, b, true, W)]);
+  const trips = dirs.map(b => [new Engine(candles, longCfg, b, false, W), new Engine(candles, longCfg, b, true, W), new Engine(candles, longCfg, b, true, W, true)]);
   const out = [], seen = new Map();
+  const owner = (p, t) => (t[0].active.includes(p) || t[0].extra_x.includes(p)) ? t[0] : t[1].active.includes(p) ? t[1] : t[2];
   for (let i = 0; i < N; i++) {
-    for (const [o, e] of pairs) { o.step(i); e.step(i); }
+    for (const t of trips) { t[0].step(i); t[1].step(i); t[2].step(i); }
     if (i < from) continue;
     const minBorn = i - W + 1;
     let merged = [];
-    for (const [o, e] of pairs) {
-      const list = o.merged();
-      const keys = new Set(list.filter(p => p.kind === 7).map(p => p.bi + ',' + p.ci));
-      for (const p of e.active) { const k = p.bi + ',' + p.ci; if (p.kind === 7 && !keys.has(k)) { list.push(p); keys.add(k); } }
-      merged = merged.concat(list.map(p => [p, (o.active.includes(p) || o.extra_x.includes(p)) ? o : e]));
-    }
+    for (const t of trips) merged = merged.concat(mergeTriple(t[0], t[1], t[2]).map(p => [p, t]));
     merged = merged.filter(([p]) => p.born >= minBorn).sort((u, v) => u[0].born - v[0].born);
-    const engOf = new Map(merged.map(([p, eng]) => [p, eng]));
     const res = new Result(candles, merged.map(m => m[0]), [], cfg);
     const shown = new Set(res.displayed);
-    for (const [p] of merged) {
+    for (const [p, t] of merged) {
       if (!(p.ready && p.formed_bar === i && p.category === 'Prospective')) continue;
       if (!opts.candidates && !shown.has(p)) continue;
       const d = display_pattern(p, cfg);
@@ -747,13 +954,13 @@ function replay(candles, cfg, opts) {
       const rec = {
         key, bar: i, time: candles[i].timestamp, kind: p.kind, name: p.name, dir: p.bearish ? 'Bearish' : 'Bullish',
         alert: shown.has(p), strength: p.score, support: p.support != null, divergence: !!(p.xd || p.bd || p.xb), mac: !!p.mac,
-        fib: !!p.fib_accurate, trend: !!p.trend, fvg: p.fvg_zone != null, rev: !!p.reversal, e1, e2, sl, targets: tg,
+        fib: !!p.fib_accurate, trend: !!p.trend, fvg: p.fvg_zone != null, tlb: !!p.tlb, rev: !!p.reversal, e1, e2, sl, targets: tg,
         x: p.x == null ? null : sg * p.x, a: sg * p.a, b: sg * p.b, c: sg * p.c, xi: p.xi, ai: p.ai, bi: p.bi, ci: p.ci,
         sl_pct: 100 * Math.abs(avg - sl) / Math.abs(avg), rrr: Math.abs(tg[0] - avg) / Math.abs(avg - sl),
         prz_pct: 100 * Math.abs(e1 - e2) / Math.abs(e1), dist_pct: 100 * (cl - e1) / Math.abs(e1) * sg,
         atr_pct: atrPct(candles, i, 14), vol_ratio: volRatio(candles, i, 20), hour: new Date(Number(candles[i].timestamp)).getUTCHours(),
         why: why || (p.score < cfg.min_strength ? 'strength' : (shown.has(p) ? '' : 'display')),
-        _p: p, _eng: engOf.get(p),
+        _p: p, _eng: owner(p, t),
       };
       seen.set(key, rec); out.push(rec);
     }
@@ -778,7 +985,7 @@ function replay(candles, cfg, opts) {
 const APEX = { NEAR_PCT: 0.6, STOP_TARGET: 4 };
 
 const HSI = { NAMES, STATUSES, Settings, Engine, Result, Pattern, scan, display_zones, display_pattern, zone_eligible,
-  zone_reason, status_visible, fib_error, replay, atrPct, volRatio, stop_price, makePrice, validCandle, APEX, version: 'V32-js-1' };
+  zone_reason, status_visible, fib_error, fibonacci_accurate, replay, atrPct, volRatio, stop_price, makePrice, validCandle, APEX, version: 'V47-js-1' };
 if (typeof module !== 'undefined' && module.exports) module.exports = HSI;
 else root.HSI = HSI;
 })(typeof self !== 'undefined' ? self : this);

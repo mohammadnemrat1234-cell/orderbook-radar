@@ -190,7 +190,7 @@ function drawChartPanel(t) {
   HS.drawChart(cvChart, { sym, minBars: 100, candles: chartSym === sym && chartRows ? chartRows : [], live: k ? { t: k.t, o: k.o, h: k.h, l: k.l, c: k.c } : null,
     levels: rec ? HS.levelsFrom(rec) : null, best: rec ? rec.best_tp || 0 : 0, price: S.px[sym] });
   const info = $('#focusInfo');
-  if (info) info.textContent = rec ? `${base(sym)} · ${rec.name} · strength ${rec.strength}/7 · ${rec.qualified ? 'QUALIFIED' : 'not qualified: ' + ({ strength: 'strength < 4', sl: 'stop outside 1–4%', rrr: 'R:R < 1.5', overlap: 'weaker duplicate' }[rec.reason] || rec.reason)}` : `${base(sym)} · no live pattern right now`;
+  if (info) info.textContent = rec ? `${base(sym)} · ${rec.name} · strength ${rec.strength}/8 · ${rec.qualified ? 'QUALIFIED' : 'not qualified: ' + ({ strength: 'strength < 4', sl: 'stop outside 1–4%', rrr: 'R:R < 1.5', overlap: 'weaker duplicate' }[rec.reason] || rec.reason)}` : `${base(sym)} · no live pattern right now`;
   const ph = cvChart.closest('.panel').querySelector('.ph .t'); if (ph) ph.textContent = `FOCUS · ${sym} · ${HS.TF.toUpperCase()}`;
 }
 

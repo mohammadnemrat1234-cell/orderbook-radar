@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Suhaib Harmonic Strategy Indicator — Python V32, bullish and bearish, visual only.
+"""Harmonic Trading Strategy Indicator [Suhaib AlMashhadani] — Python V47, bullish and bearish, visual only.
 
-Native Python port of the V32 JavaScript (local tests; platform parity unverified), not an exchange execution bot.
+Native Python port of the V47 JavaScript (local tests; platform parity unverified), not an exchange execution bot.
 Python 3.10+; standard library for scanning; optional matplotlib for charts.
 Input: one chronological OHLCV CSV (timestamp,open,high,low,close,volume),
 all on one timeframe. By default all candles are closed. Use --last-open if
 last candle is still forming. Supply --tick-size to match the exchange tick.
 Examples:
-    python Suhaib_Harmonic_Strategy_Indicator.py candles.csv --tick-size 0.0001
-    python Suhaib_Harmonic_Strategy_Indicator.py candles.csv --chart chart.png
-    python Suhaib_Harmonic_Strategy_Indicator.py --self-test
+    python HTSI_Python_V47.py candles.csv --tick-size 0.0001
+    python HTSI_Python_V47.py candles.csv --chart chart.png
+    python HTSI_Python_V47.py --self-test
 As a module: scan(candles, Settings(...)) returns active patterns and OBs.
 No alerts, orders, network access, multi-timeframe search, or ideal-bar filter.
 """
@@ -19,7 +19,7 @@ import argparse
 import csv
 import json
 import math
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, replace, asdict
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Optional
@@ -74,18 +74,25 @@ class Settings:
     minimum_rrr: str = 'All Ratios'
     min_stop_loss: float = 0.
     max_stop_loss: float = 30.
+    stop_loss_method: str = 'Classic'
+    stop_loss_type: str = 'Candle Close'
+    trailing_type: str = '2-Target Trailing'
+    entry1_as_target: bool = True
+    harmonic_patterns: str = 'Show'
+    potential_reversal_zone: str = 'Show'
+    targets_visibility: str = 'Show'
     stop_loss: str = 'Show'
     pattern_label: str = 'Show'
     min_strength: int = 0
-    prospective_threshold: float = .5
-    statuses: tuple[str,...] = ("Prospective","Active (Entry Valid)")
+    prospective_threshold: float = 1.
+    statuses: tuple[str,...] = ("Prospective","Active (Entry Valid)","Active (Targets Hit)")
     show_ratios: bool = True
     show_ob: bool = False
     show_fvg: bool = False
     show_tl: bool = False
-    best_fib_only: bool = False
+    high_precision_only: bool = False
     percentages: bool = False
-    strength_details: str = 'Hide' 
+    strength_details: str = 'Show Compact' 
     show_other_ob: bool = False
     harmonic_color: str = '#2962FF'
     bolt_color: str = '#00BFA5'
@@ -110,13 +117,16 @@ class Settings:
             setattr(self,name,max(0.,v) if math.isfinite(v) else default)
         if self.min_stop_loss>self.max_stop_loss: self.min_stop_loss,self.max_stop_loss=self.max_stop_loss,self.min_stop_loss
         if self.stop_loss not in ('Show','Hide') or self.pattern_label not in ('Show','Hide'): raise ValueError('Invalid drawing visibility')
-        if self.min_strength not in range(0,8): raise ValueError('min_strength must be 0..7')
-        if self.prospective_threshold not in (.382,.5,.618,.886,1.): raise ValueError('Invalid prospective threshold')
+        if self.min_strength not in range(0,9): raise ValueError('min_strength must be 0..8')
+        if self.stop_loss_method not in ('Classic','Below OBs','Adaptive ATR'): raise ValueError('Invalid stop method')
+        if self.stop_loss_type not in ('Candle Close','Touch') or self.trailing_type not in ('2-Target Trailing','1-Target Trailing'): raise ValueError('Invalid trade management mode')
+        if self.potential_reversal_zone not in ('Show','Show Entry 1 Only','Show Entry 2 Only','Hide') or any(v not in ('Show','Hide') for v in (self.harmonic_patterns,self.targets_visibility)): raise ValueError('Invalid harmonic visibility')
+        if self.prospective_threshold not in (.382,.5,.618,.886,1.,1.13): raise ValueError('Invalid prospective threshold')
         if not 1<=self.max_draw<=100: raise ValueError('max_draw must be 1..100')
         if self.mitigation not in ('Wick','Close'): raise ValueError('Invalid mitigation')
         if self.tick_size is not None and (not math.isfinite(self.tick_size) or self.tick_size <= 0): raise ValueError('Invalid tick size')
         if any(name not in NAMES for name in self.visible): raise ValueError('Unknown pattern')
-        if any(s not in ('Prospective','Active (Entry Valid)','Active (Targets Hit)','Closed') for s in self.statuses): raise ValueError('Unknown status')
+        if any(s not in ('Prospective','Active (Entry Valid)','Active (Targets Hit)','Closed (Profit)','Closed (Loss)','Closed (Break-even)') for s in self.statuses): raise ValueError('Unknown status')
     def price(self, p: float) -> float:
         if self.tick_size is None: return p
         tick=Decimal(str(self.tick_size))
@@ -177,9 +187,23 @@ class Pattern:
     trend: bool = False
     trend_line: Optional[tuple] = None
     early_trend_line: Optional[tuple] = None
+    early_trend: bool = False
+    strength_window_ended: bool = False
     fvg_zone: Optional[tuple] = None
     early_fvg_zone: Optional[tuple] = None
     reversal: bool = False
+    reversal_bar: Optional[int] = None
+    reversal_low: Optional[float] = None
+    tlb: bool = False
+    breakout_broken: bool = False
+    tlb_break_bar: Optional[int] = None
+    tlb_renew_from: Optional[int] = None
+    tlb_required_peak: Optional[int] = None
+    tlb_required_peak_price: Optional[float] = None
+    tlb_before_entry: bool = False
+    tlb_close: Optional[float] = None
+    tlb_window_ended: bool = False
+    breakout_line: Optional[tuple] = None
     best_tp: int = 0
     support: Optional[Block] = None
     primary1: Optional[float] = None
@@ -202,11 +226,11 @@ class Pattern:
     @property
     def score(self): return sum(ok for _,ok in self.strength_items)
     @property
-    def strength_items(self): return [('RSI',self.xd or self.bd or self.xb),('MACD',self.mac),('OB',self.support is not None),('FVG',self.fvg_zone is not None),('FIB',self.fib_accurate),('TL',self.trend),('REV',self.reversal)]
+    def strength_items(self): return [('RSI',self.xd or self.bd or self.xb),('MACD',self.mac),('OB',self.support is not None),('FVG',self.fvg_zone is not None),('FIB',self.fib_accurate),('TL',self.trend),('TLB',self.tlb),('REV',self.reversal)]
     @property
     def closed(self): return self.closed_bar is not None
     @property
-    def category(self): return 'Closed' if self.closed else ('Active (Targets Hit)' if self.best_tp or self.recovery else 'Active (Entry Valid)') if self.hit else 'Prospective'
+    def category(self): return ('Closed (Break-even)' if self.final_status=='Closed after entry 1 target (0%)' else 'Closed (Loss)' if self.final_status.startswith('SL hit') else 'Closed (Profit)') if self.closed else ('Active (Targets Hit)' if self.best_tp or self.recovery else 'Active (Entry Valid)') if self.hit else 'Prospective'
     def gain(self,price):
         base=(self.e1+self.e2)/2 if self.second else self.e1
         return (-1 if self.bearish else 1)*100*(price-base)/abs(base)
@@ -219,8 +243,9 @@ class Pattern:
         if self.best_tp: return f'{self.target_prefix} {self.best_tp} hit ({percent(self.gain(self.targets[self.best_tp-1]))})'
         if self.recovery: return f'Entry 1 target hit ({percent(self.gain(self.e1))})'
         return 'Reached (Entry 2)' if self.second else 'Reached (Entry 1)'
-    def trail(self):
-        if self.best_tp >= 3: return self.targets[self.best_tp-3]
+    def trail(self,cfg=None):
+        lag=1 if cfg is not None and cfg.trailing_type=='1-Target Trailing' else 2
+        if self.best_tp > lag: return self.targets[self.best_tp-lag-1]
         if self.best_tp >= 1: return self.e1
         return self.e2 if self.recovery else None
     @property
@@ -240,7 +265,7 @@ class Pattern:
         right=(self.fixed_d if self.chosen==2 else self.time_end) if self.kind==7 else now+15
         ts=self.di if self.hit else d if self.kind==7 else now+2
         if self.kind==7 and self.hit: right=max(right,(self.prz_freeze_bar if self.prz_freeze_bar is not None else now)+5)
-        te=max(ts,now+5) if self.kind==7 and self.hit else ts+max(0,right-left)
+        te=max(ts,now+15) if self.hit else right if self.kind==7 and self.chosen==2 else ts+max(0,right-left)
         return d,left,right,ts,te
 
 def percent(value):
@@ -257,19 +282,7 @@ class Result:
         cfg=self.settings
         eligible=[(i,p,shape(p)) for i,p in enumerate(self.active) if p.ready and p.name in cfg.visible and status_visible(p,cfg) and any(display_zones(p,cfg)) and display_pattern(p,cfg).score>=cfg.min_strength]
         mode=cfg.overlap_mode
-        keep=[]; groups={}
-        for item in eligible:
-            i,p,_=item
-            bolt=p.kind==7
-            if not bolt and p.xi is None: keep.append(item); continue
-            key=(p.bearish,'A',p.ai,p.a,p.fixed_d) if bolt else (p.bearish,'X',p.xi,p.x)
-            group=groups.setdefault(key,[])
-            d=p.primary1 if bolt else p.e1
-            j=next((j for j,o in enumerate(group) if same_d(o[1].primary1 if bolt else o[1].e1,d)),None)
-            if j is None: group.append(item)
-            elif fib_better(item,group[j]): group[j]=item
-        for group in groups.values(): keep.extend(group)
-        eligible=sorted(keep if cfg.best_fib_only else eligible,key=lambda o:o[0],reverse=True)
+        eligible=sorted((item for item in eligible if not cfg.high_precision_only or item[1].fib_accurate),key=lambda o:o[0],reverse=True)
         if mode=='Show All Patterns': return [p for _,p,_ in eligible[:cfg.max_draw]]
         if mode=="Don't Repeat Same Pattern":
             keep=[]
@@ -295,7 +308,7 @@ class Result:
                 r['targets']=[-v for v in p.targets]
                 if p.support: r['support'].update(top=-p.support.bot,bot=-p.support.top,bull=not p.support.bull)
             r['direction']='Bearish' if p.bearish else 'Bullish' 
-            r.update(name=p.name,strength=p.score,status=p.status,display_label=p.display_label,status_color=p.status_color,category=p.category,trail_price=(-p.trail() if p.bearish and p.trail() is not None else p.trail()),drawing_bounds=display_bounds(original,self.settings,len(self.candles)-1),
+            r.update(name=p.name,strength=p.score,status=p.status,display_label=p.display_label,status_color=p.status_color,category=p.category,trail_price=(-p.trail(self.settings) if p.bearish and p.trail(self.settings) is not None else p.trail(self.settings)),drawing_bounds=display_bounds(original,self.settings,len(self.candles)-1),
                      x_time=self.candles[p.xi].timestamp if p.xi is not None else None,
                      a_time=self.candles[p.ai].timestamp,b_time=self.candles[p.bi].timestamp,
                      c_time=self.candles[p.ci].timestamp,
@@ -306,7 +319,7 @@ class Result:
         return records
 
 
-# V32 display-only rules: price normalization mirrors the exact JS engine.
+# V46 display-only rules: price normalization mirrors the exact JS engine.
 FIT_REFS=(
  ((.618,),(1.272,1.618),(1,),None,1),
  ((.5,),(1.618,2),(1.272,),None,1),
@@ -337,15 +350,15 @@ def display_pattern(p,cfg):
     from dataclasses import replace
     main,alt=display_zones(p,cfg)
     if p.kind==7 and p.chosen==0 and not main and alt:
-        return replace(p,chosen=2,e1=p.early1,e2=p.early2,sl=p.early_sl,targets=(p.primary1,)+p.targets[:6],trend_line=p.early_trend_line,trend=bool(p.early_trend_line and p.early_trend_line[4]),fvg_zone=p.early_fvg_zone)
+        return replace(p,chosen=2,e1=p.early1,e2=p.early2,sl=p.early_sl,targets=(p.primary1,)+p.targets[:6],trend_line=p.early_trend_line,trend=p.early_trend,fvg_zone=p.early_fvg_zone)
     return p
 def display_bounds(p,cfg,last):
     d=display_pattern(p,cfg)
     a,l,r,ts,te=d.drawing_bounds(last)
-    if d is not p: ts,te=last,last+max(0,r-l)
+    if d is not p: ts,te=last,r
     return a,l,r,ts,te
 def status_visible(p,cfg):
-    return p.category in cfg.statuses and (p.hit or p.closed or 'Active (Entry Valid)' in cfg.statuses)
+    return p.category in cfg.statuses
 def same_d(a,b): return abs(a-b)<=math.ulp(1.)*16*max(abs(a),abs(b))
 def shape(p):
     v=[p.a,p.b,p.c]+([p.x] if p.xi is not None else [])
@@ -354,20 +367,20 @@ def shape(p):
 def strength_rank(item):
     i,p,(_,_,lo,hi)=item
     return p.score,hi-lo,p.formed_bar if p.formed_bar is not None else p.born,p.born,i
-def fib_error(p):
-    if p.kind==7:
-        ab,cd=p.a-p.b,p.c-p.primary1
-        return abs(math.log(cd/ab)) if min(ab,cd)>0 else math.inf
-    if p.xi is None: return math.inf
-    xa,ab,bc,cd=p.a-p.x,p.a-p.b,p.c-p.b,p.c-p.e1
-    if min(xa,ab,bc,cd)<=0: return math.inf
+RETRACEMENT_REFS=(.382,.5,.618,.707,.786,.886)
+def ratio_precise(value,refs):
+    return value>0 and math.isfinite(value) and any(abs(value-r)<.05*r-math.ulp(1.)*8*max(value,r) for r in refs)
+def fibonacci_accurate(p):
+    ab,bc=p.a-p.b,p.c-p.b
+    if min(ab,bc)<=0: return False
+    if p.kind==7: return ratio_precise(bc/ab,RETRACEMENT_REFS)
+    if p.xi is None: return False
+    xa,cd=p.a-p.x,p.c-p.e1
+    if min(xa,cd)<=0: return False
     br,cr,ar,ir,w=FIT_REFS[p.kind]
-    def err(v,refs): return min(abs(math.log(v/r)) for r in refs)
-    main=2*err(ab/xa,br)+2*err(cd/bc,cr)
-    return (main+err(bc/ab,ir))/5 if ir else (main+w*err(cd/ab,ar))/(4+w)
-def fib_better(a,b):
-    ea,eb=fib_error(a[1]),fib_error(b[1])
-    return ea<eb if ea!=eb and (not math.isfinite(ea) or not math.isfinite(eb) or abs(ea-eb)>1e-12) else strength_rank(a)>strength_rank(b)
+    return ratio_precise(ab/xa,br) and ratio_precise(bc/ab,ir or RETRACEMENT_REFS) and ratio_precise((p.a-p.e1)/xa,(p.ratio_d,)) and ratio_precise(cd/bc,cr)
+def original_stop_hit(p,c,cfg):
+    return c.low<=p.sl if cfg.stop_loss_type=='Touch' else c.closed and c.close<p.sl
 def overlap_limit(s,keep,limit):
     a,b,lo,hi=s; clips=[]
     for _,_,(c,d,l,h) in keep:
@@ -389,14 +402,153 @@ def divergence(p,r,d,dr):
     return p is not None and r is not None and dr is not None and ((d<p and dr>r) or (d>p and dr<r))
 
 
-def stop_price(e1,e2,support_low=None,settings=None):
+def stop_price(e1,e2,support_low=None,settings=None,kind=1,origin=None,span=None,r2=1.,atr=None):
     cfg=settings or Settings()
-    w=e1-e2
-    pct=round(100*w/abs(e2),10)
-    factor=.5 if pct<4 else .4 if pct<=5 else 1/3
-    dist=w*factor if support_low is None else max(w/3,min(w/2,e2-support_low))
-    return cfg.price(e2-dist)
+    def down(v): return math.floor(v/cfg.tick_size+math.ulp(1.)*8*max(1,abs(v/cfg.tick_size)))*cfg.tick_size if cfg.tick_size else v
+    def up(v): return math.ceil(v/cfg.tick_size-math.ulp(1.)*8*max(1,abs(v/cfg.tick_size)))*cfg.tick_size if cfg.tick_size else v
+    if cfg.stop_loss_method=='Adaptive ATR': return down(e2-.5*atr) if atr is not None and atr>0 else math.nan
+    if kind in (5,6): return cfg.price(origin-2*span)
+    w=e1-e2; pct=round(100*w/abs(e2),10); floor=e2-.01*abs(e2)
+    base=cfg.price(min(e2-w*(.5 if pct<=4 else .4 if pct<10 else .333),floor))
+    if base>floor: base=down(floor)
+    if cfg.stop_loss_method!='Below OBs' or support_low is None or support_low>=base or origin is None: return base
+    if kind==7:
+        j=next((i for i,r in enumerate(BOLT_FIB) if abs(r-r2)<1e-10),-1)
+        ratio=BOLT_FIB[j+1] if 0<=j<len(BOLT_FIB)-1 else None
+    elif kind==1 or kind in (0,4) and r2==1: ratio=1.13
+    elif kind==2 or kind in (0,4) and r2==1.272: ratio=1.414
+    elif kind==3: ratio=1.5
+    else: ratio=None
+    if ratio is None: return base
+    cap=origin-ratio*span
+    if cap>=base: return base
+    edge=down(support_low)
+    if cfg.tick_size and edge>=support_low: edge-=cfg.tick_size
+    return min(base,up(max(cap,edge)))
 
+def atr_series(bars,n=14):
+    out=[]; acc=0.; prev=None
+    for i,b in enumerate(bars):
+        tr=max(b.high-b.low,abs(b.high-bars[i-1].close),abs(b.low-bars[i-1].close)) if i else b.high-b.low
+        if b.closed:
+            if prev is None:
+                acc+=tr
+                if i==n-1: prev=acc/n
+            else: prev=(prev*(n-1)+tr)/n
+        out.append(prev)
+    return out
+
+# V46: confirmed wick pivots, persistent breakout state and dynamic replacement.
+TLB_MIN_TOUCHES, TLB_MIN_LENGTH, TLB_MIN_SPACING, TLB_TOUCH_TOL = 2, 30, 4, .002
+# tuple: first index, second index, first price, slope, touches, error, last touch, second price
+
+def tl_level(t,i): return t[7]+t[3]*(i-t[1])
+def above(c,t,i): return c.closed and min(c.open,c.close)>tl_level(t,i)
+def below(c,t,i): return c.closed and max(c.open,c.close)<tl_level(t,i)
+def contact_error(t,h,j):
+    level=tl_level(t,j)
+    return abs(h[j]-level)/max(abs(level),1e-30)
+def trend_color(bearish,positive): return '#22C55E' if bool(positive)!=bool(bearish) else '#FF4545'
+
+class BreakoutTracker:
+    def __init__(self,bars,h,cfg): self.bars=bars; self.h=h; self.cfg=cfg; self.pivots=[]; self.lines=[]; self.peak=None
+    def advance(self,i):
+        q=self.cfg; n=max(1,q.minor); h=self.h; bars=self.bars; floor=max(0,i-q.lookback)
+        self.peak=None
+        if not bars[i].closed: return self.lines
+        lines=[t for t in self.lines if t[0]>=floor and not above(bars[i],t,i)]
+        pivots=[j for j in self.pivots if j>=floor]; j=i-n
+        if j>=floor and _pivot(h,j,n,n):
+            self.peak=(j,h[j])
+            updated=[]
+            for t in lines:
+                err=contact_error(t,h,j)
+                updated.append(t[:4]+(t[4]+1,t[5]+err,j,t[7],h[j]) if j-t[6]>=TLB_MIN_SPACING and err<=TLB_TOUCH_TOL else t)
+            lines=updated
+            for a in pivots:
+                if j-a<TLB_MIN_SPACING or h[j]>=h[a]: continue
+                t=(a,j,h[a],(h[j]-h[a])/(j-a),2,0.,j,h[j],h[j])
+                if any((bars[k].close>tl_level(t,k)+math.ulp(1.)*32*max(abs(tl_level(t,k)),abs(bars[k].close))) if k<=j else above(bars[k],t,k) for k in range(a+1,i+1)): continue
+                last=a; count=2; err=0.
+                for k in pivots:
+                    if k<=a or k>=j or k-last<TLB_MIN_SPACING or j-k<TLB_MIN_SPACING: continue
+                    d=contact_error(t,h,k)
+                    if d<=TLB_TOUCH_TOL: count+=1; err+=d; last=k
+                if count>=TLB_MIN_TOUCHES: lines.append(t[:4]+(count,err,j,h[j],h[j]))
+            pivots.append(j)
+        self.lines=lines; self.pivots=pivots
+        return lines
+
+def breakout_geometry(p,i,q):
+    early=p.kind==7 and (p.chosen==2 or (not p.hit and not display_zones(p,q)[0] and display_zones(p,q)[1]))
+    d=p.fixed_d if p.kind==7 and not early else p.di if p.di is not None else i
+    dp=p.early1 if early and not p.hit else p.e1
+    if d is None or d<=p.ci or dp is None or not math.isfinite(dp) or dp>=p.c: return None
+    return (dp-p.c)/(d-p.ci),max(TLB_MIN_SPACING,math.ceil((max(p.ai+1,p.di if p.di is not None else i)-p.ai)*TLB_MIN_LENGTH/100))
+def eligible_tlb(t,p,i,g,renew_from=None,required_peak=None):
+    return bool(t and g and t[0]>=p.ci and t[1]<i and t[1]-t[0]>=g[1] and t[3]<0 and t[4]>=TLB_MIN_TOUCHES and (renew_from is None or t[1]>=renew_from) and (required_peak is None or required_peak in t[:2]) and .5<=t[3]/g[0]<=1.5)
+def compare_tlb(a,b,g):
+    diff=abs(a[3]-g[0])-abs(b[3]-g[0]); tol=math.ulp(1.)*32*max(abs(g[0]),abs(a[3]),abs(b[3]))
+    return b[4]-a[4] or (diff if abs(diff)>tol else 0) or (b[1]-b[0])-(a[1]-a[0]) or a[5]-b[5] or b[1]-a[1]
+def choose_tlb(lines,p,i,q,renew_from=None,required_peak=None):
+    g=breakout_geometry(p,i,q); best=None
+    for t in lines:
+        if eligible_tlb(t,p,i,g,renew_from,required_peak) and (best is None or compare_tlb(t,best,g)<0): best=t
+    return best
+def same_tlb(a,b): return bool(a and b and (a[:3],a[7])==(b[:3],b[7]))
+def set_breakout(p,t):
+    if not same_tlb(p.breakout_line,t):
+        p.tlb=False; p.tlb_before_entry=False; p.tlb_close=None; p.breakout_broken=False; p.tlb_break_bar=None
+    p.breakout_line=t
+def refresh_tlb(p,lines,i,q):
+    g=breakout_geometry(p,i,q); old=p.breakout_line; req=p.tlb_required_peak
+    best=choose_tlb(lines,p,i,q,p.tlb_renew_from,req)
+    if not eligible_tlb(old,p,i,g,None,req): set_breakout(p,best); return
+    if best is None: return
+    if same_tlb(old,best) or (p.tlb_renew_from is not None and old[1]<p.tlb_renew_from) or compare_tlb(best,old,g)<0: set_breakout(p,best)
+def update_tlb(p,bars,i,previous,current,q,peak=None):
+    if p.tlb_window_ended: return
+    c=bars[i]
+    if p.hit and (p.best_tp>0 or p.closed or c.high>=p.targets[0] or original_stop_hit(p,c,q)):
+        p.tlb_window_ended=True; return
+    if p.hit and p.di==i and p.tlb and p.tlb_before_entry and p.tlb_close>=p.targets[1]: p.tlb=False; p.tlb_before_entry=False
+    prior,prior_broken,prior_bar=p.breakout_line,p.breakout_broken,p.tlb_break_bar
+    if p.hit: p.tlb_required_peak=None; p.tlb_required_peak_price=None
+    refresh_tlb(p,previous,i,q); t=p.breakout_line
+    if t and c.closed:
+        if p.breakout_broken and below(c,t,i):
+            p.tlb=False; p.tlb_before_entry=False; p.tlb_close=None; p.breakout_broken=False
+            p.tlb_renew_from=max(p.tlb_renew_from or 0,p.tlb_break_bar if p.tlb_break_bar is not None else i); p.tlb_break_bar=None
+        elif above(c,t,i):
+            if not p.breakout_broken: p.breakout_broken=True; p.tlb_break_bar=i
+            if not p.tlb and (c.close<p.targets[1] if not p.hit else i>p.di):
+                p.tlb=True; p.tlb_before_entry=not p.hit; p.tlb_close=c.close
+    if c.closed:
+        if not p.hit and peak:
+            j,v=peak; after=p.tlb_break_bar if p.tlb_break_bar is not None else p.tlb_renew_from if p.tlb_renew_from is not None else i
+            def last_price(t): return t[8] if len(t)>8 else bars[t[6]].high
+            higher=bool(t and (p.breakout_broken or p.tlb_renew_from is not None) and j>=after and j>t[6] and v>last_price(t)) or bool(prior_broken and prior and j>=(prior_bar if prior_bar is not None else i) and j>prior[6] and v>last_price(prior))
+            pending=p.tlb_required_peak is not None and j>p.tlb_required_peak and v>p.tlb_required_peak_price
+            if higher or pending:
+                p.tlb_required_peak=j; p.tlb_required_peak_price=v; p.tlb_renew_from=None; set_breakout(p,None)
+        refresh_tlb(p,current,i+1,q)
+
+def support_level(t,i): return t[1]+(t[3]-t[1])*(i-t[0])/(t[2]-t[0])
+def support_in_band(t,d,e1,sl):
+    if not t or not t[4] or t[6]>=d: return False
+    v=support_level(t,d); tol=math.ulp(1.)*32*max(abs(v),abs(e1),abs(sl))
+    return sl-tol<=v<=e1+tol
+
+def support_point(point,c,t,i):
+    if not t: return False
+    if not c.closed: return bool(point)
+    v=support_level(t,i)
+    return True if c.close>v else False if c.close<v else bool(point)
+
+def update_macd(p,c,up,down):
+    if not p.strength_window_ended and c.closed:
+        if down: p.mac=False
+        elif up: p.mac=True
 
 def targets(kind,r1,c,e1,cfg):
     ratios=GARTLEY_TP if (kind==0 and r1==.786) else NORMAL_TP
@@ -437,7 +589,7 @@ def _pivot(values,j,left,right,high=True):
 
 
 class Engine:
-    def __init__(self,candles,cfg,bearish=False,extended_bolt=False):
+    def __init__(self,candles,cfg,bearish=False,extended_bolt=False,extended_harmonics=False):
         from types import SimpleNamespace
         self.bearish=bearish; self.cfg=cfg
         self.original=list(candles)[-cfg.calculated_bars:]
@@ -447,8 +599,11 @@ class Engine:
         self.rsi=_rsi(cl,cfg.rsi_length)
         m=[a-b for a,b in zip(_ema(cl,cfg.macd_fast),_ema(cl,cfg.macd_slow))]; sig=_ema(m,cfg.macd_signal)
         self.mac=[False]+[m[i]>sig[i] and m[i-1]<=sig[i-1] for i in range(1,len(m))] if m else []
-        self.seeds=[]; self.blocks=[]; self.active=[]; self.extra_x=[]; self.gaps=[]; self.previous_gaps=[]; self.trend_cache={}; self.direction=0
-        self.major_lows=set(); self.major_highs=set(); self.extended_bolt=extended_bolt
+        self.mac_opposite=[False]+[m[i]<sig[i] and m[i-1]>=sig[i-1] for i in range(1,len(m))] if m else []
+        self.seeds=[]; self.late_seeds=[]; self.blocks=[]; self.active=[]; self.extra_x=[]; self.gaps=[]; self.previous_gaps=[]; self.trend_cache={}; self.direction=0
+        self.atr=atr_series(self.candles) if cfg.stop_loss_method=='Adaptive ATR' else None
+        self.breakout_tracker=BreakoutTracker(self.candles,self.h,cfg); self.previous_breakout=[]; self.current_breakout=[]
+        self.major_lows=set(); self.major_highs=set(); self.extended_bolt=extended_bolt; self.extended_harmonics=extended_harmonics
 
     def positive(self,p): return p<0 if self.bearish else p>0
 
@@ -456,6 +611,9 @@ class Engine:
         center=e2-(e1-e2)*5/12
         eligible=[o for o in self.blocks if o.bull and o.top>=e2 and o.bot<=e1]
         return min(eligible,key=lambda o:abs(o.bot-center),default=None)
+
+    def stop_support(self,e1,e2):
+        return min((o.bot for o in self.blocks if o.bull and o.top>=e2 and o.bot<=e1),default=None) if self.cfg.stop_loss_method=='Below OBs' else None
 
     def trend_between(self,e1,sl,d,i):
         cutoff=min(d,i); n=self.cfg.minor; start=max(0,cutoff-self.cfg.lookback)
@@ -476,8 +634,24 @@ class Engine:
             price=v2+slope*(d-k); tol=math.ulp(1.)*32*max(abs(price),abs(e1),abs(sl))
             if price>e1+tol or price<sl-tol: continue
             key=(abs(price-(e1+sl)/2),-k,-j)
-            if rank is None or key<rank: rank=key; best=(j,v,d,price,True,'#22C55E')
+            if rank is None or key<rank: rank=key; best=(j,v,d,price,True,'#22C55E',k)
         return best
+    def update_trend(self,p,i,was_hit):
+        c=self.candles[i]
+        if not was_hit and p.hit and p.kind==7 and p.chosen==2:
+            p.trend_line,p.trend=p.early_trend_line,p.early_trend
+        if p.strength_window_ended: return
+        d=p.fixed_d if p.kind==7 and p.chosen!=2 else p.di if p.hit else i
+        def zone(line,point,e1,sl,anchor,can_select):
+            if can_select and not support_in_band(line,anchor,e1,sl):
+                line=self.trend_between(e1,sl,anchor,i); point=bool(line)
+                j=i if c.closed else i-1
+                if line and j>=0: point=support_point(point,self.candles[j],line,j)
+            return line,support_point(point,c,line,i)
+        p.trend_line,p.trend=zone(p.trend_line,p.trend,p.e1,p.sl,d,not was_hit)
+        if p.kind==7 and not p.hit and p.early1 is not None:
+            p.early_trend_line,p.early_trend=zone(p.early_trend_line,p.early_trend,p.early1,p.early_sl,i,True)
+        else: p.early_trend_line,p.early_trend=None,False
     def update_gaps(self,i):
         c=self.candles[i]; self.previous_gaps=self.gaps
         self.gaps=[(j,min(top,c.low),bot) for j,top,bot in self.gaps if j>=i-self.cfg.lookback and c.low>bot]
@@ -488,6 +662,9 @@ class Engine:
     def reversal(self,i):
         c=self.candles[i]; body=abs(c.close-c.open); rg=c.high-c.low
         if not c.closed or rg<=0: return False
+        if i>=2:
+            group=self.candles[i-2:i+1]
+            if all(b.closed and b.high>b.low and b.close>b.open and b.close-b.open>=.6*(b.high-b.low) and b.high-b.close<=.2*(b.high-b.low) and (j==0 or group[j-1].open<=b.open<=group[j-1].close<b.close) for j,b in enumerate(group)): return True
         if rg*.05<=body<=rg/3 and min(c.open,c.close)-c.low>=2*body and c.high-max(c.open,c.close)<=body*.5: return True
         if i>=1:
             p=self.candles[i-1]
@@ -526,7 +703,6 @@ class Engine:
             p.ready=True; p.formed_bar=i
         if p.kind in (5,6) and not p.hit and (c.close if newly_ready else c.high)>=p.b: return False
         was_hit=p.hit
-        if not p.mac and p.ready and p.best_tp==0 and self.mac[i]: p.mac=True
         if not p.hit:
             enter=p.kind!=7 and c.low<=p.e1
             if p.kind==7:
@@ -537,24 +713,23 @@ class Engine:
                 elif p.fixed_d<=i<=p.time_end and c.low<=p.primary1 and c.high>=p.primary2:
                     p.chosen=1; enter=True
             if enter: p.hit=True; p.di=i
+        if p.hit and (p.best_tp>0 or c.high>=p.targets[0] or original_stop_hit(p,c,self.cfg)): p.strength_window_ended=True
+        if not was_hit or not p.strength_window_ended: self.update_trend(p,i,was_hit)
+        update_macd(p,c,self.mac[i],self.mac_opposite[i])
         if not was_hit:
-            d=(p.fixed_d if p.kind==7 and p.chosen!=2 else p.di if p.hit else i)
-            p.trend_line=self.trend_between(p.e1,p.sl,d,i); p.trend=bool(p.trend_line and p.trend_line[4])
-            p.early_trend_line=self.trend_between(p.early1,p.early_sl,i,i) if not p.hit and p.early1 is not None else None
             p.fvg_zone=self.matching_gap(p.e1,p.e2,self.previous_gaps if p.hit else self.gaps)
             p.early_fvg_zone=self.matching_gap(p.early1,p.early2,self.gaps) if not p.hit and p.early1 is not None else None
         p.support=self.support(p.e1,p.e2)
         if p.hit:
             later=was_hit and i>p.di; prev=p.best_tp
             prior_recovery=p.recovery; prior_second=p.second
-            trail=p.trail() if prev else None
-            if not p.reversal and prev==0 and c.high<p.targets[0] and c.close>=p.sl and self.reversal(i): p.reversal=True
-            if c.closed and c.close<p.sl:
+            trail=p.trail(self.cfg) if prev else None
+            if original_stop_hit(p,c,self.cfg):
                 p.second=True
-                p.finish(i,f'SL hit ({percent(p.gain(c.close))})')
+                p.finish(i,f'SL hit ({percent(p.gain(p.sl if self.cfg.stop_loss_type=="Touch" else c.close))})')
             elif later and trail is not None and c.low<=trail:
                 p.finish_tp(i)
-            elif later and prior_recovery and prev==0 and c.low<=p.e2:
+            elif later and self.cfg.entry1_as_target and prior_recovery and prev==0 and c.low<=p.e2:
                 p.finish(i,'Closed after entry 1 target (0%)')
             else:
                 if c.low<=p.e2: p.second=True
@@ -563,15 +738,21 @@ class Engine:
                     p.xd=p.kind!=7 and divergence(p.x,p.rx,c.low,self.rsi[i])
                     p.bd=divergence(p.b,p.rb,c.low,self.rsi[i])
                 progress=c.high if later and (prior_second or not p.second) else c.close
-                if p.second and progress>=p.e1: p.recovery=True
+                if self.cfg.entry1_as_target and p.second and progress>=p.e1: p.recovery=True
                 for k in range(7,0,-1):
                     if progress>=p.targets[k-1]:
                         p.best_tp=max(p.best_tp,k); break
                 if p.best_tp==7: p.finish_tp(i)
                 elif later and p.best_tp>prev and p.best_tp>=1:
-                    if c.close<=p.trail(): p.finish_tp(i)
-                elif later and not prior_recovery and p.recovery and p.best_tp==0 and c.close<=p.e2:
+                    if c.close<=p.trail(self.cfg): p.finish_tp(i)
+                elif later and self.cfg.entry1_as_target and not prior_recovery and p.recovery and p.best_tp==0 and c.close<=p.e2:
                     p.finish(i,'Closed after entry 1 target (0%)')
+            if c.closed and p.best_tp==0:
+                if p.reversal and i>p.reversal_bar and c.close<p.reversal_low:
+                    p.reversal=False; p.reversal_bar=p.reversal_low=None
+                elif not p.reversal and not p.closed and c.high<p.targets[0] and c.close>=p.sl and self.reversal(i):
+                    p.reversal=True; p.reversal_bar=i; p.reversal_low=c.low
+        update_tlb(p,self.candles,i,self.previous_breakout,self.current_breakout,self.cfg,self.breakout_tracker.peak)
         if p.kind==7 and p.hit and p.prz_freeze_bar is None and (p.best_tp>=1 or p.closed): p.prz_freeze_bar=i
         return True
 
@@ -580,9 +761,8 @@ class Engine:
         origin=s.c if kind==7 else s.a
         e1=self.cfg.price(origin-r1*span); e2=self.cfg.price(origin-r2*span)
         if not (e1>e2 and self.positive(e1) and self.positive(e2) and e1<s.b): return
-        ob=self.support(e1,e2); sl=stop_price(e1,e2,ob.bot if ob else None,self.cfg)
+        ob=self.support(e1,e2); sl=stop_price(e1,e2,self.stop_support(e1,e2),self.cfg,kind,origin,span,r2,self.atr[i-1] if self.atr and i else None)
         gate=s.a-1.272*(s.a-x) if kind in (5,6) else s.c-self.cfg.prospective_threshold*(s.c-s.b)
-        if kind in (5,6): sl=self.cfg.price(s.a-2*span)
         if not (self.positive(sl) and sl<e2): return
         # One valid candidate per type/B/C swing, highest A wins; ties use
         # earliest X then earliest A. Do not replace previously tracked trades.
@@ -595,14 +775,14 @@ class Engine:
         p=Pattern(kind,xi,s.ai,s.bi,s.ci,i,x,s.a,s.b,s.c,rx,s.rb,r_b,r_c,r1,e1,e2,sl,gate,kind not in (5,6),targets(kind,r1,s.c,e1,self.cfg),support=ob,formed_bar=None if kind in (5,6) else i,bearish=self.bearish)
         p.primary1,p.primary2=e1,e2
         p.xb=kind!=7 and xi is not None and divergence(x,rx,s.b,s.rb)
-        p.fib_accurate=fib_error(p)<=math.log(1.05)+1e-12
+        p.fib_accurate=fibonacci_accurate(p)
         if kind==7:
             span_t=s.ci-s.ai
             p.fixed_d=s.bi+span_t; p.time_end=s.bi+math.floor(1.382*span_t+.5)+4
             alt1=self.cfg.price(s.c-1.272*(s.a-s.b)); alt2=self.cfg.price(s.c-1.618*(s.a-s.b))
             if alt1>alt2 and self.positive(alt1) and self.positive(alt2) and alt1<e1:
                 ob2=self.support(alt1,alt2)
-                sl2=stop_price(alt1,alt2,ob2.bot if ob2 else None,self.cfg)
+                sl2=stop_price(alt1,alt2,self.stop_support(alt1,alt2),self.cfg,7,s.c,s.a-s.b,1.618,self.atr[i-1] if self.atr and i else None)
                 if self.positive(sl2) and sl2<alt2: p.early1,p.early2,p.early_sl=alt1,alt2,sl2
         if self.h[i]<p.c and self.update(p,i):
             if duplicate is not None: pool.remove(duplicate)
@@ -614,7 +794,7 @@ class Engine:
         rc=bc/ab; ordinary=max(s.before_b,s.c)<=s.a
         floor=max(0,i-self.cfg.lookback)
         # Canonical Bolt A: search back to prior B-level low or major trough.
-        if early and floor<=s.ai<s.bi<s.ci<i:
+        if early and not self.extended_harmonics and floor<=s.ai<s.bi<s.ci<i:
             start=s.ai
             for j in range(s.ai-1,floor-1,-1):
                 if self.l[j]<=s.b or j in self.major_lows: break
@@ -628,7 +808,7 @@ class Engine:
                     if rr:
                         from dataclasses import replace
                         self.register(replace(s,ai=ai,a=a),i,7,None,None,None,None,bolt_rc,*rr)
-        if self.extended_bolt: return
+        if self.extended_bolt and not self.extended_harmonics: return
         if s.before_b>s.a or self.h[s.bi]>s.c: return
         if s.ai<=floor: return
         # Canonical X before Fibonacci tests; no fallback to a smaller trough.
@@ -656,9 +836,18 @@ class Engine:
             j=i-self.cfg.major
             if _pivot(self.l,j,self.cfg.major,self.cfg.major,False): self.major_lows.add(j)
             if self.extended_bolt and _pivot(self.h,j,self.cfg.major,self.cfg.major,True): self.major_highs.add(j)
+            self.previous_breakout=self.current_breakout; self.current_breakout=self.breakout_tracker.advance(i)
             self.update_blocks(i); self.update_gaps(i)
             self.active=[p for p in self.active if self.update(p,i)]
             self.extra_x=[p for p in self.extra_x if self.update(p,i)]
+            if self.cfg.prospective_threshold>1:
+                pending=[]
+                for s in self.late_seeds:
+                    if i-s.ai>=self.cfg.lookback or c.high>=s.c: continue
+                    gate=s.c-self.cfg.prospective_threshold*(s.c-s.b)
+                    if c.low<=gate+math.ulp(1.)*8*max(abs(c.low),abs(gate)): self.scan_seed(s,i,True,False)
+                    else: pending.append(s)
+                self.late_seeds=pending
             for s in reversed(self.seeds):
                 if i-s.ai>self.cfg.lookback: continue
                 breaks=c.low<s.b
@@ -667,6 +856,7 @@ class Engine:
                     early=not s.scanned_early and c.low<=gate+math.ulp(1.)*8*max(abs(c.low),abs(gate))
                     if early or breaks: self.scan_seed(s,i,early,breaks)
                     if early: s.scanned_early=True
+                    elif breaks and not s.scanned_early and self.cfg.prospective_threshold>1: self.late_seeds.append(replace(s))
                 if breaks:
                     s.bi=i; s.b=c.low; s.rb=self.rsi[i]; s.before_b=max(s.max_seen,c.high); s.ci=None; s.c=None; s.scanned_early=False
                 elif i>s.bi and (s.c is None or c.high>s.c): s.ci=i; s.c=c.high; s.scanned_early=False
@@ -709,6 +899,13 @@ def scan(candles, settings=None):
             key=(p.bi,p.ci)
             if p.kind==7 and key not in seen:
                 original.active.append(p); seen.add(key)
+        # V46: independent major-A replay for classical models, preserving original states.
+        classical=Engine(candles,cfg,bearish,extended_bolt=True,extended_harmonics=True).run()
+        existing={(p.kind,p.xi,p.bi,p.ci) for p in original.active if p.kind!=7}
+        for p in classical.active:
+            key=(p.kind,p.xi,p.bi,p.ci)
+            if p.kind!=7 and key not in existing:
+                original.active.append(p); existing.add(key)
         results.append(original)
     return Result(results[0].candles,sorted([p for r in results for p in r.active],key=lambda p:p.born),[o for r in results for o in r.blocks],cfg)
 
@@ -778,48 +975,58 @@ def render_chart(result,path,bars=180):
         d,left,right,ts,te=display_bounds(original,cfg,last)
         early=p.kind==7 and p.chosen==2
         dp=p.primary1 if p.kind==7 else p.e1
-        if p.xi is not None:
-            ax.add_patch(Polygon([(p.xi,real(p.x)),(p.ai,real(p.a)),(p.bi,real(p.b))],facecolor=col,edgecolor='none',alpha=cfg.pattern_opacity,zorder=2))
-            line(p.xi,p.x,p.ai,p.a,col); line(p.xi,p.x,p.bi,p.b,col,':'); line(p.xi,p.x,d,dp,col,':')
-            ratio(p.xi,p.x,p.bi,p.b,p.ratio_b); ratio(p.xi,p.x,d,dp,p.ratio_d)
-            text(p.xi,p.x,'(X)',cfg.text_color,ha='center',va='top')
-        if not early:
-            ax.add_patch(Polygon([(p.bi,real(p.b)),(p.ci,real(p.c)),(d,real(dp))],facecolor=col,edgecolor='none',alpha=cfg.pattern_opacity,zorder=2))
-            line(p.ci,p.c,d,dp,col,'-' if p.hit else '--')
-        else:
-            end=p.di if p.hit else last
-            line(p.ci,p.c,end,p.e1,col,'--'); ratio(p.ci,p.c,end,p.e1,1.272)
-        line(p.ai,p.a,p.bi,p.b,col); line(p.bi,p.b,p.ci,p.c,col); line(p.ai,p.a,p.ci,p.c,col,':')
-        ratio(p.ai,p.a,p.ci,p.c,p.ratio_c)
-        labels=[(p.ai,p.a,'(A)','bottom'),(p.bi,p.b,'(B)','top'),(p.ci,p.c,'(C)','bottom')]
-        if not early:
-            line(p.bi,p.b,d,dp,col,':'); ratio(p.bi,p.b,d,dp,(p.c-dp)/(p.c-p.b)); labels.append((d,dp,'(D)','bottom'))
-        for x,y,s,va in labels: text(x,y,s,cfg.text_color,ha='center',va=va)
-        def zone(l,r,e1,e2,sl,is_early):
-            ax.add_patch(Rectangle((l,min(real(e1),real(e2))),r-l,e1-e2,facecolor=pc,alpha=cfg.prz_opacity,zorder=2))
-            text((l+r)/2,(e1+e2)/2,'PRZ 2' if is_early else 'PRZ',pc,ha='center',va='center')
+        if cfg.harmonic_patterns=='Show':
+            if p.xi is not None:
+                ax.add_patch(Polygon([(p.xi,real(p.x)),(p.ai,real(p.a)),(p.bi,real(p.b))],facecolor=col,edgecolor='none',alpha=cfg.pattern_opacity,zorder=2))
+                line(p.xi,p.x,p.ai,p.a,col); line(p.xi,p.x,p.bi,p.b,col,':'); line(p.xi,p.x,d,dp,col,':')
+                ratio(p.xi,p.x,p.bi,p.b,p.ratio_b); ratio(p.xi,p.x,d,dp,p.ratio_d)
+                text(p.xi,p.x,'(X)',cfg.text_color,ha='center',va='top')
+            if not early:
+                ax.add_patch(Polygon([(p.bi,real(p.b)),(p.ci,real(p.c)),(d,real(dp))],facecolor=col,edgecolor='none',alpha=cfg.pattern_opacity,zorder=2))
+                line(p.ci,p.c,d,dp,col,'-' if p.hit else '--')
+            else:
+                end=p.di if p.hit else last
+                line(p.ci,p.c,end,p.e1,col,'--'); ratio(p.ci,p.c,end,p.e1,1.272)
+            line(p.ai,p.a,p.bi,p.b,col); line(p.bi,p.b,p.ci,p.c,col); line(p.ai,p.a,p.ci,p.c,col,':')
+            ratio(p.ai,p.a,p.ci,p.c,p.ratio_c)
+            labels=[(p.ai,p.a,'(A)','bottom'),(p.bi,p.b,'(B)','top'),(p.ci,p.c,'(C)','bottom')]
+            if not early:
+                line(p.bi,p.b,d,dp,col,':'); ratio(p.bi,p.b,d,dp,(p.c-dp)/(p.c-p.b)); labels.append((d,dp,'(D)','bottom'))
+            for x,y,s,va in labels: text(x,y,s,cfg.text_color,ha='center',va=va)
+        def zone(l,r,e1,e2,sl,is_early,secondary=False):
+            if cfg.potential_reversal_zone=='Show':
+                ax.add_patch(Rectangle((l,min(real(e1),real(e2))),r-l,e1-e2,facecolor=pc,alpha=cfg.prz_opacity,zorder=2))
+                text((l+r)/2,(e1+e2)/2,'PRZ 2' if is_early else 'PRZ',pc,ha='center',va='center')
             for price,s,color in ((e1,'E1',pc),(e2,'E2',pc),(sl,'SL',sc)):
-                if s=='SL' and cfg.stop_loss=='Hide': continue
-                left_labels=is_early and cfg.lightning_bolt_prz!='PRZ 2 Only'
+                if (s=='SL' and cfg.stop_loss=='Hide') or (s=='E1' and cfg.potential_reversal_zone not in ('Show','Show Entry 1 Only')) or (s=='E2' and cfg.potential_reversal_zone not in ('Show','Show Entry 2 Only')): continue
+                left_labels=secondary
                 line(l,price,r,price,color); text(l-.5 if left_labels else r+.5,price,f'{s} ({fmt(price)})'+((' ('+percent(((-1 if bearish else 1)*100*(price-(e2 if s=='E1' else e1 if s=='E2' or not p.second else (e1+e2)/2))/abs(e2 if s=='E1' else e1 if s=='E2' or not p.second else (e1+e2)/2)))+')') if cfg.percentages and not (s=='E1' and not p.second or s=='E2' and p.second) else ''),color,va='center',ha='right' if left_labels else 'left')
         if main: zone(left,right,p.e1,p.e2,p.sl,early)
-        if alt: zone(p.ci,d,p.early1,p.early2,p.early_sl,True)
-        if main:
+        if alt: zone(p.ci,d,p.early1,p.early2,p.early_sl,True,True)
+        if main and cfg.targets_visibility=='Show':
             # Static matplotlib chart: estimate label width in candle units; no pixel-exact canvas parity.
-            extra=max(len('E1 ('+fmt(p.e1)+')'),len('E2 ('+fmt(p.e2)+')'))*(max(1,last-start)/160)
+            extra=max(len('E1 ('+fmt(p.e1)+')') if cfg.potential_reversal_zone in ('Show','Show Entry 1 Only') else 0,len('E2 ('+fmt(p.e2)+')') if cfg.potential_reversal_zone in ('Show','Show Entry 2 Only') else 0,len('SL ('+fmt(p.sl)+')') if cfg.stop_loss=='Show' else 0)*(max(1,last-start)/160)
             for k,tp in enumerate(p.targets,1):
                 line(ts,tp,te+extra,tp,pc)
                 text((ts+te+extra)/2,tp,f'{p.target_prefix} {k} ({fmt(tp)})'+(' ('+percent(p.gain(tp))+')' if cfg.percentages else ''),pc,ha='center',va='center',bbox=dict(facecolor=bg,edgecolor='none',pad=1.5))
         label_y=min(p.sl,p.early_sl) if alt and main else p.early_sl if alt else p.sl
         width=p.e1-p.e2 if main else p.early1-p.early2
         if cfg.show_fvg and p.fvg_zone:
-            j,top,bot=p.fvg_zone; ax.add_patch(Rectangle((j,min(real(top),real(bot))),last+15-j,top-bot,facecolor='#F59E0B',alpha=.15,zorder=1))
-        if cfg.show_tl and p.trend_line and p.trend_line[4]:
-            j,v,end,price,ok,color=p.trend_line
-            if end>j: line(j,v,right,v+(price-v)*(right-j)/(end-j),'#22C55E')
+            # V47: reuse the displayed PRZ boundary, including its frozen historical edge.
+            j,top,bot=p.fvg_zone
+            if right>=j:
+                ax.add_patch(Rectangle((j,min(real(top),real(bot))),right-j,top-bot,facecolor='#F59E0B',alpha=.15,zorder=1))
+                line(j,top,right,top,'#F59E0B','--',.9)
+                line(j,bot,right,bot,'#F59E0B','--',.9)
+                text((j+right)/2,(top+bot)/2,'FVG','#F59E0B',ha='center',va='center')
+        if cfg.show_tl and original.trend_line and original.trend_line[4]:
+            j,v,end,price,ok,color,k=original.trend_line if original.trend_line else p.trend_line
+            if end>j: line(j,v,right,v+(price-v)*(right-j)/(end-j),trend_color(p.bearish,original.trend))
+        if cfg.show_tl and p.breakout_line:
+            t=p.breakout_line; line(t[0],t[2],right,tl_level(t,right),trend_color(p.bearish,p.breakout_broken))
         if cfg.pattern_label=='Show': text(p.ci if early or not main else d,label_y-width*.25,p.display_label,p.status_color,ha='center',va='top')
         if cfg.strength_details!='Hide':
-            full=['RSI Divergence','MACD Crossover','Order Block','Fair Value Gap','Fibonacci Accuracy','Trendline','Reversal Confirmation']
+            full=['RSI Divergence','MACD Crossover','Order Block','Fair Value Gap','Fibonacci Accuracy','Trendline','Trendline Breakout','Reversal Confirmation']
             compact=cfg.strength_details=='Show Compact'; rows=[]
             for k,(short,ok) in enumerate(p.strength_items):
                 color='#22C55E' if ok else '#EF4444'; mark='✓' if ok else '✗'
@@ -834,17 +1041,17 @@ def render_chart(result,path,bars=180):
     ticks=list(range(start,last+1,max(1,(last-start)//7)))
     ax.set_xticks(ticks, [candles[i].timestamp[:19] for i in ticks],rotation=20,ha='right')
     for s in ax.spines.values(): s.set_color('#344057')
-    ax.set_title('Suhaib Harmonic Strategy Indicator',color='white',loc='left',fontsize=14)
+    ax.set_title('Harmonic Trading Strategy Indicator [Suhaib AlMashhadani]',color='white',loc='left',fontsize=14)
     fig.tight_layout(); fig.savefig(path,dpi=150,facecolor=bg); plt.close(fig)
 
 
 def self_test():
     from dataclasses import replace
     cfg=Settings()
-    assert cfg.max_draw==30 and cfg.min_stop_loss==0 and cfg.max_stop_loss==30 and cfg.minimum_rrr=='All Ratios' and cfg.prospective_threshold==.5
+    assert cfg.max_draw==30 and cfg.min_stop_loss==0 and cfg.max_stop_loss==30 and cfg.minimum_rrr=='All Ratios' and cfg.prospective_threshold==1.
     cfg=replace(cfg,min_stop_loss=1,max_stop_loss=4,minimum_rrr='1:1')
     assert cfg.overlap_mode=='Show All Patterns' and 'Lightning Bolt' in cfg.visible and 'Closed' not in cfg.statuses
-    for pct,factor in [(3,.5),(4,.4),(4.5,.4),(5,.4),(6,1/3)]: assert math.isclose(stop_price(100+pct,100),100-pct*factor)
+    for pct,factor in [(3,.5),(4,.5),(4.5,.4),(5,.4),(6,.4),(10,.333)]: assert math.isclose(stop_price(100+pct,100),100-pct*factor)
     for a in (100.,-100.):
         for pct in (1.,4.): assert zone_eligible(a+.4,a-.4,a-pct,a+pct,cfg)
         for pct in (.99999,4.00001): assert not zone_eligible(a+.4,a-.4,a-pct,a+2*pct,cfg)
@@ -863,12 +1070,12 @@ def self_test():
     p=sharks[0]; p.finish(14,'SL hit (-1.00%)')
     assert Engine(cs,cfg).update(p,1000)
     assert not Result(cs,[p],[],cfg).displayed
-    assert Result(cs,[p],[],replace(cfg,statuses=('Closed',),min_stop_loss=0,max_stop_loss=100,minimum_rrr='All Ratios')).displayed
+    assert Result(cs,[p],[],replace(cfg,statuses=('Closed (Loss)',),min_stop_loss=0,max_stop_loss=100,minimum_rrr='All Ratios')).displayed
     p=replace(p,closed_bar=None,final_status='',bearish=True,e1=-100,e2=-105,sl=-108,targets=(-96.,-94.,-90.,-88.,-86.,-84.,-82.),hit=True,best_tp=1)
     assert p.status.startswith('T 1 hit (-4.00%)') and p.gain(-108)>0
     assert GARTLEY_TP==(.382,.5,.618,.786,1.,1.272,1.618)
     assert Settings(min_strength=6,stop_loss='Hide',pattern_label='Hide',overlap_mode="Don't Repeat Same Pattern").min_strength==6
-    print('V32 self-test passed: defaults, risk and RRR boundaries, stop buffers, Shark scan, retained closed records and bearish percentages.')
+    print('V47 self-test passed: defaults, risk and RRR boundaries, stop buffers, Shark scan, retained closed records and bearish percentages.')
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -879,34 +1086,41 @@ def main():
     parser.add_argument('--last-open',action='store_true')
     parser.add_argument('--show',nargs='+',choices=NAMES,default=list(Settings().visible),help='Visible patterns; scanning always checks all eight')
     parser.add_argument('--overlap',choices=('Show All Patterns',"Don't Repeat Same Pattern",'One Pattern Only','Two Patterns','Three Patterns','Four Patterns'),default='Show All Patterns')
-    parser.add_argument('--status',nargs='+',choices=('Prospective','Active (Entry Valid)','Active (Targets Hit)','Closed'),default=['Prospective','Active (Entry Valid)'],help='Visible trade states only')
+    parser.add_argument('--status',nargs='+',choices=('Prospective','Active (Entry Valid)','Active (Targets Hit)','Closed (Profit)','Closed (Loss)','Closed (Break-even)'),default=list(Settings().statuses),help='Visible trade states only')
     parser.add_argument('--direction',choices=('Bearish Patterns','Bullish Patterns','Both'),default='Bullish Patterns')
     parser.add_argument('--lightning-bolt-prz',choices=('PRZ Only','PRZ 2 Only','Both'),default='Both')
     parser.add_argument('--minimum-rrr',choices=('All Ratios','1:1','1.5:1','2:1','2.5:1','3:1'),default='All Ratios')
     parser.add_argument('--min-stop-loss',type=float,default=0.,help='Minimum planned loss percentage from average entry')
     parser.add_argument('--max-stop-loss',type=float,default=30.,help='Maximum planned loss percentage from average entry')
+    parser.add_argument('--stop-loss-method',choices=('Classic','Below OBs','Adaptive ATR'),default='Classic')
+    parser.add_argument('--stop-loss-type',choices=('Candle Close','Touch'),default='Candle Close')
+    parser.add_argument('--trailing-type',choices=('2-Target Trailing','1-Target Trailing'),default='2-Target Trailing')
+    parser.add_argument('--entry1-as-target',choices=('On','Off'),default='On')
+    parser.add_argument('--harmonic-patterns',choices=('Show','Hide'),default='Show')
+    parser.add_argument('--potential-reversal-zone',choices=('Show','Show Entry 1 Only','Show Entry 2 Only','Hide'),default='Show')
+    parser.add_argument('--targets-visibility',choices=('Show','Hide'),default='Show')
     parser.add_argument('--stop-loss',choices=('Show','Hide'),default='Show',help='Chart visibility only')
     parser.add_argument('--pattern-label',choices=('Show','Hide'),default='Show',help='Chart visibility only')
-    parser.add_argument('--min-strength',type=int,choices=range(0,8),default=0)
-    parser.add_argument('--prospective-threshold',type=float,choices=(.382,.5,.618,.886,1.),default=.5)
+    parser.add_argument('--min-strength',type=int,choices=range(0,9),default=0)
+    parser.add_argument('--prospective-threshold',type=float,choices=(.382,.5,.618,.886,1.,1.13),default=1.)
     parser.add_argument('--max-draw',type=int,default=30)
-    parser.add_argument('--best-fib-only',action='store_true')
+    parser.add_argument('--high-precision-only',action='store_true')
     parser.add_argument('--show-ob',action='store_true')
     parser.add_argument('--show-fvg',action='store_true')
     parser.add_argument('--show-tl',action='store_true')
     parser.add_argument('--percentages',action='store_true')
-    parser.add_argument('--strength-details',choices=('Show Details','Show Compact','Hide'),default='Hide')
+    parser.add_argument('--strength-details',choices=('Show Details','Show Compact','Hide'),default='Show Compact')
     parser.add_argument('--output',help='Optional JSON output path')
     parser.add_argument('--chart',help='Optional PNG chart; requires matplotlib')
     parser.add_argument('--self-test',action='store_true')
     args=parser.parse_args()
     if args.self_test: self_test(); return
     if not args.csv: parser.error('CSV file required (or use --self-test)')
-    cfg=Settings(calculated_bars=args.history,lookback=args.lookback,tick_size=args.tick_size,visible=tuple(args.show),statuses=tuple(args.status),overlap_mode=args.overlap,patterns_type=args.direction,minimum_rrr=args.minimum_rrr,min_stop_loss=args.min_stop_loss,max_stop_loss=args.max_stop_loss,lightning_bolt_prz=args.lightning_bolt_prz,prospective_threshold=args.prospective_threshold,max_draw=args.max_draw,stop_loss=args.stop_loss,pattern_label=args.pattern_label,min_strength=args.min_strength,best_fib_only=args.best_fib_only,show_ob=args.show_ob,show_fvg=args.show_fvg,show_tl=args.show_tl,percentages=args.percentages,strength_details=args.strength_details)
+    cfg=Settings(calculated_bars=args.history,lookback=args.lookback,tick_size=args.tick_size,visible=tuple(args.show),statuses=tuple(args.status),overlap_mode=args.overlap,patterns_type=args.direction,minimum_rrr=args.minimum_rrr,min_stop_loss=args.min_stop_loss,max_stop_loss=args.max_stop_loss,lightning_bolt_prz=args.lightning_bolt_prz,prospective_threshold=args.prospective_threshold,max_draw=args.max_draw,potential_reversal_zone=args.potential_reversal_zone,targets_visibility=args.targets_visibility,stop_loss=args.stop_loss,stop_loss_method=args.stop_loss_method,stop_loss_type=args.stop_loss_type,trailing_type=args.trailing_type,entry1_as_target=args.entry1_as_target=="On",harmonic_patterns=args.harmonic_patterns,pattern_label=args.pattern_label,min_strength=args.min_strength,high_precision_only=args.high_precision_only,show_ob=args.show_ob,show_fvg=args.show_fvg,show_tl=args.show_tl,percentages=args.percentages,strength_details=args.strength_details)
     candles=read_csv(args.csv,args.last_open)
     if not candles: parser.error('CSV contains no candles')
     result=scan(candles,cfg)
-    payload={'indicator':'Suhaib Harmonic Strategy Indicator','candles_processed':len(result.candles),'active_internal':len(result.active),'displayed_patterns':result.records()}
+    payload={'indicator':'Harmonic Trading Strategy Indicator [Suhaib AlMashhadani]','candles_processed':len(result.candles),'active_internal':len(result.active),'displayed_patterns':result.records()}
     output=json.dumps(payload,ensure_ascii=False,indent=2,allow_nan=False)
     if args.output: Path(args.output).write_text(output+'\n',encoding='utf-8')
     else: print(output)
@@ -925,7 +1139,7 @@ def main():
 #  (3) Self-healing: any error is caught and the bot restarts itself; on every
 #      (re)start it also sends still-valid signals formed in the last few
 #      hours (marked as missed) so nothing is lost while it was down.
-#  The V26 engine above is unchanged (only the @property indentation fix).
+#  The V47 engine above is Suhaib's file unchanged, except Engine.run merges extra-X like the JS.
 # =====================================================================
 import os, time, socket, threading, traceback, urllib.request, urllib.parse, urllib.error
 from datetime import datetime, timezone, timedelta
@@ -1124,7 +1338,7 @@ def _validated(j):
         except Exception: pass
     for k in ('channel_on', 'upgrade_alerts', 'trading_on'):
         if isinstance(j.get(k), bool): out[k] = j[k]
-    num('min_strength', 0, 7, int); num('min_stop_loss', 0, 50); num('max_stop_loss', 0.1, 50)
+    num('min_strength', 0, 8, int); num('min_stop_loss', 0, 50); num('max_stop_loss', 0.1, 50)
     if 'min_stop_loss' in out and 'max_stop_loss' in out and out['min_stop_loss'] >= out['max_stop_loss']:
         out.pop('min_stop_loss'); out.pop('max_stop_loss')
     if j.get('minimum_rrr') in ('All Ratios', '1:1', '1.5:1', '2:1'): out['minimum_rrr'] = j['minimum_rrr']
@@ -1338,9 +1552,9 @@ def prospective_message(info, r):
     ms = info['formed_close_ms']
     late = info.get('late_min')
     up = info.get('upgraded_ms')
-    lines = ([f'⬆️ النموذج أصبح الآن ضمن شروط القناة (القوة الآن {info["strength"]}/7)', '(ظهر على المؤشر سابقاً قبل أن يستوفي الشروط — غالباً بقوة أقل — ولم يُلمس الدخول بعد)', ''] if up else []) + ([f'⏪ إشارة فائتة — صدرت قبل {late} دقيقة أثناء توقف البوت، وما زالت صالحة', ''] if late else []) + ['🔔 نموذج استباقي جديد (Prospective)',
+    lines = ([f'⬆️ النموذج أصبح الآن ضمن شروط القناة (القوة الآن {info["strength"]}/8)', '(ظهر على المؤشر سابقاً قبل أن يستوفي الشروط — غالباً بقوة أقل — ولم يُلمس الدخول بعد)', ''] if up else []) + ([f'⏪ إشارة فائتة — صدرت قبل {late} دقيقة أثناء توقف البوت، وما زالت صالحة', ''] if late else []) + ['🔔 نموذج استباقي جديد (Prospective)',
              f'العملة: {info["sym"]} | الفريم: {info["tf"]}',
-             f'النموذج: {info["name"]} | القوة: {info["strength"]}/7',
+             f'النموذج: {info["name"]} | القوة: {info["strength"]}/8',
              f'الاتجاه: {AR_DIR[info["dir"]]}', '',
              ' | '.join(pts),
              f'{"PRZ 2" if r.get("chosen") == 2 else "PRZ"}: E1 {clean_price(info["e1"], tick)} — E2 {clean_price(info["e2"], tick)}',
@@ -1387,7 +1601,7 @@ def apex_message(info, event_ms):
 def make_settings(tick):
     return Settings(tick_size=tick, patterns_type=DIRECTION, prospective_threshold=PROSPECTIVE_THRESHOLD,
                     min_strength=MIN_STRENGTH, min_stop_loss=MIN_STOP_LOSS, max_stop_loss=MAX_STOP_LOSS,
-                    lightning_bolt_prz='PRZ Only', best_fib_only=True,   # same channel behaviour as before V32 (V32 indicator defaults are Both / Off)
+                    lightning_bolt_prz='PRZ Only',   # channel shows the main Bolt PRZ (PRZ 2 still shown inside the message); other options = V47 defaults
                     minimum_rrr=MINIMUM_RRR, **({'visible': VISIBLE_PATTERNS} if VISIBLE_PATTERNS else {}))
 
 def alert_key(sym, tf, direction, name, xt, at, bt, ct):

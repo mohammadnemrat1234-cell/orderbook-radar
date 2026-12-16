@@ -2,10 +2,10 @@
 (function () {
 'use strict';
 const { S, $, esc, fp, pc, base, fmtT, fmtD, tz, TF, TF_MS, Q, CHANNEL } = HS;
-const AR_REASON = { strength: r => `القوة ${r.strength}/7 — المطلوب ${HS.BOT.min_strength} فأكثر`, sl: r => `الستوب ${slPct(r).toFixed(2)}% — المطلوب بين ${HS.BOT.min_stop_loss}% و${HS.BOT.max_stop_loss}%`, rrr: r => `العائد/المخاطرة ${rr(r).toFixed(2)} — المطلوب ${HS.rrNum()} فأكثر`, overlap: () => 'نموذج مكرر على نفس النقطة X وأضعف تطابقاً' };
+const AR_REASON = { strength: r => `القوة ${r.strength}/8 — المطلوب ${HS.BOT.min_strength} فأكثر`, sl: r => `الستوب ${slPct(r).toFixed(2)}% — المطلوب بين ${HS.BOT.min_stop_loss}% و${HS.BOT.max_stop_loss}%`, rrr: r => `العائد/المخاطرة ${rr(r).toFixed(2)} — المطلوب ${HS.rrNum()} فأكثر`, overlap: () => 'نموذج مكرر على نفس النقطة X وأضعف تطابقاً' };
 const slPct = r => { const a = (r.e1 + r.e2) / 2; return 100 * (a - r.sl) / a; };
 const rr = r => { const a = (r.e1 + r.e2) / 2; return (r.targets[0] - a) / (a - r.sl); };
-const dots = n => `<span class="sdots" style="margin:0">${'<i class="on"></i>'.repeat(n)}${'<i></i>'.repeat(Math.max(0, 7 - n))}</span>`;
+const dots = n => `<span class="sdots" style="margin:0">${'<i class="on"></i>'.repeat(n)}${'<i></i>'.repeat(Math.max(0, 8 - n))}</span>`;
 const badgeOf = st => st.k === 'in' || st.k === 'tp' ? 'b-g' : st.k === 'apex' ? 'b-a' : 'b-p';
 
 /* ================= signals list ================= */
@@ -33,7 +33,7 @@ function card(r, near) {
   const formed = r.formed_time ? +r.formed_time + TF_MS[TF] : null;
   return `<a class="scard" href="#/signal/${r.sym}/${r.e1}">
     <div class="top"><div class="pair">${base(r.sym)}<span>/USDT</span></div><span class="badge ${near ? 'b-p' : badgeOf(st)}">${near ? 'غير مؤهلة' : st.ar}</span></div>
-    <div class="row2"><span class="pill">${esc(r.name)}</span><span class="pill">القوة ${dots(r.strength)} <span class="num">${r.strength}/7</span></span><span class="pill"><span class="num">${TF}</span></span>${formed ? `<span class="pill">منذ ${HS.ago(formed)}</span>` : ''}</div>
+    <div class="row2"><span class="pill">${esc(r.name)}</span><span class="pill">القوة ${dots(r.strength)} <span class="num">${r.strength}/8</span></span><span class="pill"><span class="num">${TF}</span></span>${formed ? `<span class="pill">منذ ${HS.ago(formed)}</span>` : ''}</div>
     ${near ? `<div class="note" style="margin-top:10px">⛔ ${AR_REASON[r.reason] ? AR_REASON[r.reason](r) : esc(r.reason)}</div>` : `<div class="meter"><span style="width:${w.toFixed(1)}%"></span></div>`}
     <div class="foot"><span>E1 <b class="num">${fp(r.e1, r.sym)}</b> · SL <b class="num">${fp(r.sl, r.sym)}</b></span><span>${d == null ? '' : d > 0 ? `فوق الدخول بـ <b class="num">${d.toFixed(2)}%</b>` : '<b>داخل منطقة الدخول</b>'}</span></div></a>`;
 }
@@ -91,7 +91,7 @@ function sigMount(el, arg) {
     <div class="card">
       <div class="sig-head"><div class="pair">${base(sym)}<span>/USDT</span></div><span class="badge b-p" id="sgBadge">نموذج استباقي</span></div>
       <div class="row2" style="display:flex;gap:7px;flex-wrap:wrap;margin-top:14px"><span class="pill">${esc(sig.name)}</span><span class="pill">الفريم <span class="num">${TF}</span></span><span class="pill">${sig.dir === 'Bearish' ? 'هابط 🔴' : 'صاعد 🟢'}</span></div>
-      <div style="display:flex;align-items:center;gap:10px;margin-top:14px;font-size:13px;color:var(--muted)">القوة ${dots(sig.strength)} <span class="num">${sig.strength}/7</span></div>
+      <div style="display:flex;align-items:center;gap:10px;margin-top:14px;font-size:13px;color:var(--muted)">القوة ${dots(sig.strength)} <span class="num">${sig.strength}/8</span></div>
       <div class="verify pending" id="verify">⏳ جارٍ التحقق بمحرك V26 داخل متصفحك…</div>
     </div>
     <div class="card"><div class="eyebrow"><span class="dot"></span>السعر الآن <span class="mut num" style="margin-inline-start:auto" id="sgAt"></span></div>
