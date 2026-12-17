@@ -719,57 +719,6 @@ async def h_verdict(req):
         verdict_cache[0] = now(); verdict_cache[1] = await asyncio.get_running_loop().run_in_executor(None, compute_verdict)
     return j(verdict_cache[1])
 
-# ---------------------------------------------------------------- read-only scan of the paper bots' trade logs on this server
-# Lists files and their STRUCTURE only (table/column names, row counts). Never returns values, never touches config/secret files.
-BOT_DIRS = ['rocket_15m_engine', 'dual_champion_engine', 'unified_pool_engine', 'inverted_catcher_engine', 'lrc65_engine',
-            'demark_delta_engine', 'zps_v6', 'zps_volume_radar', 'avs_watch']
-SECRET_HINT = ('env', 'secret', 'key', 'token', 'cred', 'config', 'cfg', 'auth', 'pass', 'wallet', 'session')
-def _scan_bots():
-    import os, sqlite3 as _sq, json as _js, csv as _csv
-    out = {}
-    for d in BOT_DIRS:
-        root = Path('/root') / d; files = []
-        if not root.is_dir(): out[d] = 'missing'; continue
-        for dp, dns, fns in os.walk(root):
-            dns[:] = [x for x in dns if x not in ('venv', '.venv', 'node_modules', '.git', '__pycache__')]
-            if dp.count(os.sep) - str(root).count(os.sep) > 3: dns[:] = []
-            for fn in fns:
-                low = fn.lower()
-                if any(h in low for h in SECRET_HINT): continue
-                if not low.endswith(('.db', '.sqlite', '.sqlite3', '.json', '.jsonl', '.csv')): continue
-                fp = Path(dp) / fn; st = fp.stat()
-                if st.st_size < 1024: continue
-                info = {'file': str(fp.relative_to(root)), 'kb': st.st_size // 1024, 'mtime': int(st.st_mtime)}
-                try:
-                    if low.endswith(('.db', '.sqlite', '.sqlite3')):
-                        c = _sq.connect(f'file:{fp}?mode=ro', uri=True, timeout=2)
-                        info['tables'] = {t: {'rows': c.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0],
-                                              'cols': [r[1] for r in c.execute(f'PRAGMA table_info("{t}")')]}
-                                          for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                        c.close()
-                    elif low.endswith('.csv'):
-                        with open(fp, newline='', encoding='utf-8', errors='ignore') as f:
-                            r = _csv.reader(f); info['cols'] = next(r, []); info['rows'] = sum(1 for _ in r)
-                    elif low.endswith('.jsonl'):
-                        with open(fp, encoding='utf-8', errors='ignore') as f:
-                            first = f.readline(); n = 1 + sum(1 for _ in f)
-                        info['rows'] = n; info['keys'] = list(_js.loads(first).keys())[:40] if first.strip().startswith('{') else []
-                    elif st.st_size < 30_000_000:
-                        j = _js.load(open(fp, encoding='utf-8', errors='ignore'))
-                        def shape(x, depth=0):
-                            if isinstance(x, dict): return {k: shape(v, depth + 1) for k, v in list(x.items())[:30]} if depth < 2 else f'dict[{len(x)}]'
-                            if isinstance(x, list): return [f'list[{len(x)}]', shape(x[0], depth + 1) if x else None] if depth < 2 else f'list[{len(x)}]'
-                            return type(x).__name__
-                        info['shape'] = shape(j)
-                except Exception as e:
-                    info['err'] = type(e).__name__
-                files.append(info)
-        out[d] = sorted(files, key=lambda x: -x['mtime'])[:25]
-    return out
-
-async def h_botscan(req):
-    return j(await asyncio.get_running_loop().run_in_executor(None, _scan_bots))
-
 def rss_mb():
     try:
         for line in open('/proc/self/status'):
@@ -927,7 +876,7 @@ async def main():
         web.get('/cg', h_cg_page), web.get('/paper', h_paper_page), web.get('/r/api/paper', h_paper),
         web.get('/r/api/coins', h_coins), web.get('/r/api/search', h_search), web.post('/r/api/watch', h_watch),
         web.get('/r/api/candles', h_candles), web.get('/r/api/state', h_state), web.get('/r/api/events', h_events),
-        web.get('/r/api/coinglass', h_cg), web.get('/r/api/trend', h_trend), web.get('/r/api/botscan', h_botscan), web.get('/r/api/verdict', h_verdict), web.get('/r/api/stats', h_stats), web.get('/r/api/health', h_health),
+        web.get('/r/api/coinglass', h_cg), web.get('/r/api/trend', h_trend), web.get('/r/api/verdict', h_verdict), web.get('/r/api/stats', h_stats), web.get('/r/api/health', h_health),
         web.post('/r/api/admin/update', h_admin_update), web.get('/r/api/admin/logs', h_admin_logs), web.get('/r/api/admin/export', h_admin_export),
         web.route('*', '/api/{tail:.*}', h_cg_proxy)])
     import sys, importlib.util   # service runs with python -I (script dir not on sys.path): load our own module by path
