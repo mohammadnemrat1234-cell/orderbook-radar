@@ -1319,6 +1319,43 @@ def _tg_post(text, buttons=None, reply_to=None, silent=False):
 
 
 
+def tg_edit(mid, text, buttons=None):
+    """Edit one of the bot's own channel messages (keeps its buttons). True if Telegram accepted it."""
+    if not mid or int(mid) <= 0 or not is_current(): return False
+    payload = {'chat_id': CHAT_ID, 'message_id': int(mid), 'text': text, 'disable_web_page_preview': True}
+    if buttons: payload['reply_markup'] = {'inline_keyboard': buttons}
+    url = f'https://api.telegram.org/bot{BOT_TOKEN}/editMessageText'
+    for attempt in range(3):
+        try:
+            r = http_json(url, json.dumps(payload).encode(), headers={'Content-Type': 'application/json'})
+            return bool(r.get('ok'))
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors='ignore')
+            if e.code == 429:
+                try: wait = json.loads(body)['parameters']['retry_after']
+                except Exception: wait = 5
+                time.sleep(wait + 1); continue
+            if e.code == 400 and 'not modified' in body: return True
+            if e.code == 400 and 'style' in body and payload.get('reply_markup'):
+                for row in payload['reply_markup']['inline_keyboard']:
+                    for b in row: b.pop('style', None)
+                continue
+            log(f'Telegram edit HTTP {e.code}: {body}'); return False
+        except Exception as e:
+            log(f'Telegram edit error: {e}'); time.sleep(2)
+    return False
+
+def strength_edit_text(info, new, now_ms):
+    """The first signal message, with the strength line updated and the change history under it."""
+    base = info['p_text']; old = info['strength']
+    base = base.replace(f'| القوة: {old}/8', f'| القوة: {new}/8 (كانت {old}/8)' if new != old else f'| القوة: {new}/8', 1)
+    hist = info.setdefault('strength_hist', [])
+    t = datetime.fromtimestamp(now_ms / 1000, TZ_JO).strftime('%H:%M')
+    hist.append(f"{'⬆️' if new > info.get('shown_strength', old) else '⬇️'} القوة {'ارتفعت' if new > info.get('shown_strength', old) else 'انخفضت'} إلى {new}/8 — 🇯🇴 {t}")
+    hist[:] = hist[-6:]
+    return base + '\n\n🔄 تحديث القوة:\n' + '\n'.join(hist)
+
+
 # ---------------- Settings from the website (docs/settings.json, edited from the site's settings page) ----------------
 SETTINGS_API = 'https://api.github.com/repos/mohammadnemrat1234-cell/orderbook-radar/contents/docs/settings.json'
 SETTINGS_RAW = 'https://raw.githubusercontent.com/mohammadnemrat1234-cell/orderbook-radar/main/docs/settings.json'
@@ -1613,12 +1650,24 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS):
     res = scan(candles, make_settings(tick))
     cs = res.candles; last = len(cs) - 1
     # every pattern the engine still keeps alive (used to retire APEX tracking of invalidated patterns)
-    alive = set()
+    alive = set(); score_now = {}
+    cfg_now = res.settings
     for p in res.active:
         if not p.closed:
-            alive.add(alert_key(sym, tf, 'Bearish' if p.bearish else 'Bullish', p.name,
-                                cs[p.xi].timestamp if p.xi is not None else None,
-                                cs[p.ai].timestamp, cs[p.bi].timestamp, cs[p.ci].timestamp))
+            k_ = alert_key(sym, tf, 'Bearish' if p.bearish else 'Bullish', p.name,
+                           cs[p.xi].timestamp if p.xi is not None else None,
+                           cs[p.ai].timestamp, cs[p.bi].timestamp, cs[p.ci].timestamp)
+            alive.add(k_); score_now[k_] = display_pattern(p, cfg_now).score
+    # V47 strength can rise or fall while the pattern lives: keep the channel's first message up to date
+    for k_, tr in list(state['track'].items()):
+        if tr['sym'] != sym or tr['tf'] != tf or tr.get('state') == 'done' or not tr.get('p_text') or k_ not in score_now: continue
+        new = score_now[k_]
+        if new == tr.get('shown_strength', tr['strength']): continue
+        txt = strength_edit_text(tr, new, now_ms)
+        if tg_edit(tr.get('prospective_msg'), txt, buttons_for(tr, 'p')):
+            with LOCK: tr['shown_strength'] = new
+            log(f'STRENGTH edited: {sym} {tf} {tr["name"]} -> {new}/8')
+            save_state(state)
     with LOCK:
         for k, tr in state['track'].items():
             if tr['sym'] == sym and tr['tf'] == tf and tr['state'] not in ('done', 'intrade') and k not in alive:
@@ -1661,14 +1710,15 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS):
             info['bolt'] = {'d_ms': t0 + (r['fixed_d'] - last) * tfm, 'end_ms': t0 + (r['time_end'] - last + 1) * tfm,
                             'p1': r['primary1'], 'p2': r['primary2'],
                             'e1e': r.get('early1'), 'e2e': r.get('early2'), 'sle': r.get('early_sl')}
-        mid = tg_send(prospective_message(info, r), buttons_for(info, 'p'))
+        p_text = prospective_message(info, r)
+        mid = tg_send(p_text, buttons_for(info, 'p'))
         if not mid: continue
         sent += 1
         log(f'PROSPECTIVE sent: {sym} {tf} {r["name"]} strength {r["strength"]}' + (f' (missed, {late_min} min ago)' if late_min else ''))
         with LOCK:
             state['sent'][key] = time.time(); state.setdefault('sent_sig', {})[sig] = time.time()
             if r['direction'] == 'Bullish':
-                info.update(state='armed', apex_first=None, apex_count=0, prospective_msg=mid,
+                info.update(state='armed', apex_first=None, apex_count=0, prospective_msg=mid, p_text=p_text, shown_strength=r['strength'],
                             last_min=info['formed_close_ms'], near_min=None, created=time.time())
                 state['track'][key] = info
         save_state(state)                             # saved at once: a restart must never re-send it
