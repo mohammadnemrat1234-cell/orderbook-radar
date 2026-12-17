@@ -653,6 +653,21 @@ def kv_get(k):
     r = db.execute('SELECT v FROM kv WHERE k=?', (k,)).fetchone(); return r[0] if r else None
 def kv_set(k, v): db.execute('INSERT OR REPLACE INTO kv VALUES(?,?)', (k, v))
 
+async def bots_report_once():
+    # one private Telegram report of the paper bots' results (read-only aggregates). Not stored in alerts, not on the site.
+    await asyncio.sleep(60)
+    if not (TG_TOKEN and TG_CHAT) or kv_get('bots_report_sent') == 'v1': return
+    import importlib.util as _iu
+    sp = _iu.spec_from_file_location('bots_report', str(BASE / 'radar' / 'bots_report.py')); m = _iu.module_from_spec(sp); sp.loader.exec_module(m)
+    txt = await asyncio.get_running_loop().run_in_executor(None, m.build_report)
+    parts, cur = [], '📊 ملخص البوتات الورقية على السيرفر (قراءة فقط)\n'
+    for line in txt.splitlines():
+        if len(cur) + len(line) > 3500: parts.append(cur); cur = ''
+        cur += line + '\n'
+    parts.append(cur)
+    for p_ in parts: tg_q.put_nowait(('sendMessage', {'text': p_}))
+    kv_set('bots_report_sent', 'v1')
+
 async def trend_loop():
     await asyncio.sleep(30)
     while True:
@@ -887,7 +902,7 @@ async def main():
     await web.TCPSite(runner, HOST, PORT).start()
     log.info('web on http://%s:%d  | %d permitted coins | telegram=%s coinglass=%s', HOST, PORT, len(HALAL), bool(TG_TOKEN and TG_CHAT), bool(COINGLASS_URL))
     tg(f'✅ رادار الأوردر بوك اشتغل · كشف الانهيار على {len(HALAL)} عملة مباحة · أوردر بوك لأعلى {MAX_WATCH} عملة فوليوم', 'start')
-    tasks = [snapshot_worker(), analyse_loop(), outcome_loop(), watch_loop(), depth_ws(), ticker_ws(), tg_worker(), cg_log_loop(), url_watch_loop(), crash_summary_loop(), guard_loop(), trend_loop(), PAPER.loop()]
+    tasks = [snapshot_worker(), analyse_loop(), outcome_loop(), watch_loop(), depth_ws(), ticker_ws(), tg_worker(), cg_log_loop(), url_watch_loop(), crash_summary_loop(), guard_loop(), trend_loop(), PAPER.loop(), bots_report_once()]
     await asyncio.gather(*tasks)
 
 if __name__ == '__main__':
