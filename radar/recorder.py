@@ -654,6 +654,15 @@ def kv_get(k):
     r = db.execute('SELECT v FROM kv WHERE k=?', (k,)).fetchone(); return r[0] if r else None
 def kv_set(k, v): db.execute('INSERT OR REPLACE INTO kv VALUES(?,?)', (k, v))
 
+async def v6_link_once():
+    # owner asked for the ZPS V6 dashboard link: read its current tunnel URL (read-only) and send it privately once
+    await asyncio.sleep(70)
+    if not (TG_TOKEN and TG_CHAT) or kv_get('v6_link_sent') == 'v1': return
+    try: u = (Path('/root/zps_v6/data/app_url.txt').read_text(encoding='utf-8').strip().split() or [''])[0]
+    except Exception: u = ''
+    tg_q.put_nowait(('sendMessage', {'text': f'🌐 رابط لوحة ZPS V6:\n{u}' if u else '⚠️ ما لقيت رابط لوحة ZPS V6 على السيرفر (ملف app_url.txt مش موجود).'}))
+    kv_set('v6_link_sent', 'v1')
+
 async def bots_report_once():
     # one private Telegram report of the paper bots' results (read-only aggregates). Not stored in alerts, not on the site.
     await asyncio.sleep(60)
@@ -903,7 +912,7 @@ async def main():
     await web.TCPSite(runner, HOST, PORT).start()
     log.info('web on http://%s:%d  | %d permitted coins | telegram=%s coinglass=%s', HOST, PORT, len(HALAL), bool(TG_TOKEN and TG_CHAT), bool(COINGLASS_URL))
     tg(f'✅ رادار الأوردر بوك اشتغل · كشف الانهيار على {len(HALAL)} عملة مباحة · أوردر بوك لأعلى {MAX_WATCH} عملة فوليوم', 'start')
-    tasks = [snapshot_worker(), analyse_loop(), outcome_loop(), watch_loop(), depth_ws(), ticker_ws(), tg_worker(), cg_log_loop(), url_watch_loop(), crash_summary_loop(), guard_loop(), trend_loop(), PAPER.loop(), bots_report_once()]
+    tasks = [snapshot_worker(), analyse_loop(), outcome_loop(), watch_loop(), depth_ws(), ticker_ws(), tg_worker(), cg_log_loop(), url_watch_loop(), crash_summary_loop(), guard_loop(), trend_loop(), PAPER.loop(), bots_report_once(), v6_link_once()]
     await asyncio.gather(*tasks)
 
 if __name__ == '__main__':
