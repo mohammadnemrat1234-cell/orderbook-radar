@@ -597,7 +597,8 @@ async def h_state(req):
     tf = req.query.get('tf', '15m')
     last = agg_candles(s, tf, 2)
     cr = crash.get(s)
-    return j({'sym': s, 'synced': c.synced, 'price': c.price, 'thr': c.thr, 'bid2': c.imb[0], 'ask2': c.imb[1],
+    live_px = tick.get(s, {}).get('c') or c.price   # ticker stream keeps running even when the order book is paused
+    return j({'sym': s, 'synced': c.synced, 'price': live_px, 'thr': c.thr, 'bid2': c.imb[0], 'ask2': c.imb[1],
               'chg': round(tick.get(s, {}).get('chg', 0), 2), 'last': last,
               'walls': [{'id': w.wid, 'side': w.side, 'px': w.px, 'usd': w.usd, 'max': w.max, 'first': int(w.first), 'state': w.state}
                         for w in c.walls.values() if t - w.first >= 5],

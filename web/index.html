@@ -210,7 +210,7 @@ function draw(s){
   const pb=s.bid2+s.ask2?100*s.bid2/(s.bid2+s.ask2):50;
   $('imb').innerHTML=`<i style="width:${pb}%;background:#10b981"></i><i style="width:${100-pb}%;background:#ef4444"></i>`;
   $('imbt').textContent=`ضمن ±2% من السعر: أوامر شراء ${fmt$(s.bid2)} (${pb.toFixed(0)}%) مقابل أوامر بيع ${fmt$(s.ask2)} · الحجم المرجعي للجدار ${fmt$(s.thr)}`;
-  $('head').innerHTML=`<b>${esc(s.sym)}</b> · السعر <bdi dir="ltr">${esc(s.price)}</bdi> · تغيّر 24 ساعة <bdi dir="ltr" class="${s.chg>=0?'pos':'neg'}">${s.chg>=0?'+':''}${esc(s.chg)}%</bdi>`;
+  $('head').innerHTML=`<b>${esc(s.sym)}</b> · السعر <bdi dir="ltr">${s.price?esc(s.price):"…"}</bdi> · تغيّر 24 ساعة <bdi dir="ltr" class="${s.chg>=0?'pos':'neg'}">${s.chg>=0?'+':''}${esc(s.chg)}%</bdi>`;
   const tag={real:['حقيقي','#10b981'],new:['جديد','#facc15']};
   $('walls').innerHTML='<tr><th>السعر</th><th>الجهة</th><th>الحجم</th><th>العمر</th><th>الحالة</th></tr>'+
     act.slice().sort((a,b)=>b.px-a.px).map(w=>{const [t,c]=tag[w.state]||[w.state,'#94a3b8'];
