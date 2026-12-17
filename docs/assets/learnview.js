@@ -8,7 +8,7 @@ const day = t => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Amman', day:
 const when = t => day(t) + ' ' + fmtT(t);
 function waiting() {
   if (S.learnErr) return `<div class="note rtl">⚠️ ${esc(S.learnErr)}</div>`;
-  if (HS.TF !== '1h') return '<div class="note rtl">البوت المتعلّم بيشتغل على فريم الساعة بس. غيّر الفريم لساعة عشان يشتغل.</div>';
+  if (HS.TF !== '1h') return '<div class="note rtl">البوت المتعلّم بيشتغل على فريم الساعة بس (إنت هلأ على ' + HS.TF + '). <button class="btn" onclick="HS.setTF(\'1h\')" style="margin-top:8px">⏱️ حوّل لفريم الساعة</button></div>';
   return `<div class="note rtl">⏳ ${S.phase === 'learn' ? 'الطاولة بتدرس التاريخ ساعة بساعة… (أول مرة ممكن تاخد دقيقة على الجوال)' : 'بانتظار تحميل الشموع وإعادة تشغيل الإشارات…'}</div>`;
 }
 

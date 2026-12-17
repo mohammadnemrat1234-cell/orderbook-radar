@@ -32,8 +32,21 @@ const COINS = ('0G 2Z ACH ACT ADA AGLD AIXBT ALGO ALPINE ALT AMP ANKR APE API3 A
 const TVI = { '5m': '5', '15m': '15', '30m': '30', '1h': '60', '2h': '120', '4h': '240', '1d': 'D' };
 const TF_MS = { '5m': 3e5, '15m': 9e5, '30m': 18e5, '1h': 36e5, '2h': 72e5, '4h': 144e5, '1d': 864e5 };
 const Q = new URLSearchParams(location.search);
-const TF = TVI[Q.get('tf')] ? Q.get('tf') : '1h';
-Object.assign(HS, { API, WSS, CHANNEL, LAYOUT, BOT, SET, COINS, TVI, TF_MS, TF, Q, apexMul, rulesAr, rulesEn, rrNum, applySettings, loadSettings });
+const TF_OK = ['5m', '15m', '30m', '1h', '4h'];
+let _tfSaved = null; try { _tfSaved = localStorage.getItem('hs_tf'); } catch (e) {}
+const TF = TVI[Q.get('tf')] ? Q.get('tf') : (TF_OK.includes(_tfSaved) ? _tfSaved : '1h');   // link > last choice > 1h
+// timeframe switch in the header: remembers the choice and reloads the page on that frame (same page/hash)
+function setTF(tf) {
+  if (!TF_OK.includes(tf)) return;
+  try { localStorage.setItem('hs_tf', tf); } catch (e) {}
+  const q = new URLSearchParams(location.search); q.set('tf', tf);
+  location.href = location.pathname + '?' + q.toString() + location.hash;
+}
+document.addEventListener('DOMContentLoaded', () => {
+  const sel = document.getElementById('tfSel'); if (!sel) return;
+  sel.value = TF; sel.addEventListener('change', () => setTF(sel.value));
+});
+Object.assign(HS, { setTF, API, WSS, CHANNEL, LAYOUT, BOT, SET, COINS, TVI, TF_MS, TF, Q, apexMul, rulesAr, rulesEn, rrNum, applySettings, loadSettings });
 
 /* ---------- helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -205,7 +218,7 @@ function onWorker(m) {
     case 'phase':
       S.phase = m.phase;
       if (m.phase === 'fetch') { S.cycle++; S.cycleStart = Date.now(); HS.log('sys', `cycle #${S.cycle} · ${m.reason} · syncing candles`); }
-      if (m.phase === 'scan') { resetPipe(); HS.log('scan', `V26 engine · scanning ${S.coins.length} coins · filters: strength ≥4 · stop 1–4% · R:R ≥1.5`); }
+      if (m.phase === 'scan') { resetPipe(); HS.log('scan', `V47 engine · scanning ${S.coins.length} coins · filters: strength ≥4 · stop 1–4% · R:R ≥1.5`); }
       if (m.phase === 'replay') HS.log('sys', 'replaying the bot hour by hour for paper trading & learning lab');
       break;
     case 'progress': S.prog = m; break;
@@ -573,7 +586,7 @@ function goMode() {
 HS.boot = async function () {
   if (Q.get('go')) { $('#tape').classList.add('hide'); goMode(); return; }
   const sp = Q.get('s'); if (sp) { S.focus = sp.toUpperCase(); S.userFocus = true; }
-  // the scanner (V26 engine) runs in a worker so the page stays smooth
+  // the scanner (V47 engine) runs in a worker so the page stays smooth
   await loadSettings();
   W = new Worker('assets/worker.js?v=24');
   W.onmessage = e => onWorker(e.data);
