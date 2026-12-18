@@ -120,10 +120,10 @@ function isoCard(id, title, sub, list, since) {
   const ev = closed.map(t => ({ t: t.x, k: 'tr', v: t.usd })).concat(manualWd(id).map(w => ({ t: w.t, k: 'man', v: w.usd })));
   if (closed.length) for (let w = weekEnd(closed[0].x); w <= now; w += WK) ev.push({ t: w, k: 'wk' });
   ev.sort((a, b) => a.t - b.t || (a.k === 'tr' ? -1 : 1));
-  let wallet = 0, withdrawn = 0, lastWd = null, minWallet = 0;
+  let wallet = 0, withdrawn = 0, lastWd = null, minWallet = 0; const wds = [];
   for (const e of ev) {
     if (e.k === 'tr') { wallet += e.v; minWallet = Math.min(minWallet, wallet); }
-    else if (wallet > 0) { const v = e.k === 'man' ? Math.min(wallet, e.v) : wallet; wallet -= v; withdrawn += v; lastWd = { t: e.t, v, k: e.k }; }
+    else if (wallet > 0) { const v = e.k === 'man' ? Math.min(wallet, e.v) : wallet; wallet -= v; withdrawn += v; lastWd = { t: e.t, v, k: e.k }; wds.push(lastWd); }
   }
   const realized = closed.reduce((a, t) => a + t.usd, 0), unreal = open.reduce((a, t) => a + t.usd, 0);
   const today = closed.filter(t => t.x >= dayStart(now)).reduce((a, t) => a + t.usd, 0);
@@ -139,7 +139,8 @@ function isoCard(id, title, sub, list, since) {
     ${first ? `<div class="pc-l">🎯 أول صفقة فعلية: ${fmtD(first)} (${days(first).toFixed(1)} يوم) — المتوسط منذها: <b>${$u(avgFirst)}</b> في اليوم (${p(avgFirst)})</div>` : '<div class="pc-l">🎯 لا صفقات فعلية بعد.</div>'}
     <div class="pc-l">🛡️ أدنى نقطة للمحفظة المعزولة: <b>${$u(minWallet)}</b>${wallet < 0 ? ` · ⚠️ عجز ${$u(wallet)} يُعوَّض من الأرباح القادمة قبل أي سحب` : ''}</div>
     <div class="pc-f">الربح المغلق ${p(realized)} (${$u(realized)}) على رأس مال ثابت $1,000 بدون تراكب. السحب التلقائي: كل جمعة 24:00 بتوقيت الأردن، يُسحب كل ما في المحفظة المعزولة إذا كان موجباً.</div>
-    <div class="pc-w">📤 ${withdrawn > 0 ? `تم سحب <b><bdi dir="ltr">$${withdrawn.toFixed(2)}</bdi></b> حتى الآن${lastWd ? ` · آخر سحب ${fmtD(lastWd.t)} (<bdi dir="ltr">$${lastWd.v.toFixed(2)}</bdi>${lastWd.k === 'man' ? '، يدوي' : '، أسبوعي'})` : ''}` : 'لم يتم أي سحب بعد.'}</div>
+    <div class="pc-w">📤 ${wds.length ? `تم سحب <b><bdi dir="ltr">$${withdrawn.toFixed(2)}</bdi></b> على <b>${wds.length}</b> ${wds.length === 1 ? 'دفعة' : 'دفعات'} خلال <b>${days(wds[0].t).toFixed(0)}</b> يوم (من ${fmtD(wds[0].t)}) · آخر سحب قبل <b>${days(lastWd.t).toFixed(0)}</b> يوم
+      <details style="margin-top:6px"><summary>سجل السحوبات</summary>${wds.slice().reverse().map(x => `<div class="num">${fmtD(x.t)} · <bdi dir="ltr">$${x.v.toFixed(2)}</bdi> · ${x.k === 'man' ? 'يدوي' : 'أسبوعي'}</div>`).join('')}</details>` : 'لم يتم أي سحب بعد.'}</div>
     <button class="pc-b" data-wd="${id}" data-v="${wallet.toFixed(2)}"${wallet > 0 ? '' : ' disabled'}>💸 سحب المعزول (<bdi dir="ltr">$${Math.max(0, wallet).toFixed(2)}</bdi>)</button>
   </div>`;
 }
