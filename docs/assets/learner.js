@@ -376,6 +376,7 @@ function learn(rowsBySym, v26recs, opt) {
     btcHold: btc0 ? +(P.start * btc.c[btc.n - 1] / btc0).toFixed(2) : null,
     trades: trades.slice(-150).reverse().map(x => ({ t: x.t, sym: x.sym, v: x.v, plan: x.planAr, riskPct: x.riskPct, notional: +x.notional.toFixed(0),
       usd: x.closed ? +x.usd.toFixed(2) : +(x.r * x.riskUsd).toFixed(2), r: +x.r.toFixed(2), x: x.closed ? x.x : null, note: x.note, open: !x.closed })),
+    ledger: trades.map(x => ({ t: x.t, x: x.closed ? x.x : null, usd: x.closed ? +x.usd.toFixed(2) : +(x.r * x.riskUsd).toFixed(2), open: !x.closed })),   // every trade, for the profit card
     nTrades: trades.length, nClosed: closed.length, wins: closed.filter(x => x.r > 0).length,
     open: open.length, rejected: decisions.filter(d => !d.take).length,
     rejectedSample: decisions.filter(d => !d.take).slice(-40).reverse(),

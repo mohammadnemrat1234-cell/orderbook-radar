@@ -52,6 +52,8 @@ function paperMount(el) {
       <div class="lead">محفظة تجريبية تنفّذ <b>كل إشارة كان البوت سيرسلها</b> بالضبط، على شموع Binance الحقيقية — بدون أموال حقيقية. أُعيد تشغيل البوت ساعة بساعة (مطابق 100% للفحص الحي في اختباراتنا)، ونتيجة كل صفقة تأتي من منطق المؤشر نفسه: الدخول، وقف الخسارة على إغلاق الشمعة، الأهداف، وتحريك الوقف.</div>
       <div class="note" style="margin-top:10px">القواعد: رصيد <b class="num">$1,000</b> · <b class="num">$100</b> لكل إشارة (نصفها عند E1 ونصفها عند E2) · عمولة <b class="num">0.1%</b> لكل جهة · بدون رافعة · الصفقات المفتوحة تُقيَّم بالسعر الحي · الربح محسوب على <b>سعر الخروج الفعلي</b> (الستوب المتحرك)، وليس على أعلى هدف لمسه السعر.</div>
       <div class="eyebrow" style="margin:12px 0 0"><span class="dot"></span><span id="ppLine"></span></div></div></div>
+    <div class="eyebrow" style="margin:4px 0 8px">💳 بطاقات الأرباح المعزولة (البوتات الشغّالة)</div>
+    <div id="pcards" class="pcards"></div>
     <div class="kgrid" id="ppK"></div>
     <section class="panel" style="margin-bottom:12px"><div class="ph"><span class="n">01</span><span class="t">EQUITY CURVE</span><span class="ar">منحنى الرصيد</span><span class="r"><span class="chip live">REAL CANDLES</span></span></div><canvas id="cvEq" style="height:240px;padding:0 10px 10px"></canvas></section>
     <section class="panel" style="margin-bottom:12px"><div class="ph"><span class="n">02</span><span class="t">OPEN POSITIONS</span><span class="ar">صفقات مفتوحة — تقييم حي</span></div><div class="scroll" id="ppOpen"></div></section>
@@ -93,6 +95,7 @@ function paperSlow(force) {
   $('#ppClosed').innerHTML = tbl([['coin'], ['pattern'], ['signal'], ['closed'], ['result'], ['net', 'r'], ['P&L', 'r']],
     B.closed.slice().reverse().map(t => `<tr><td>${sym(t)}</td><td>${esc(t.name)} · ${t.strength}/8</td><td class="mono">${fmtD(t.t)} ${fmtT(t.t)}</td><td class="mono">${fmtD(t.exit_t)} ${fmtT(t.exit_t)}</td><td class="mut">${esc(t.status)}</td><td class="r mono ${t.net >= 0 ? 'up' : 'dn'}">${pc(t.net)}</td><td class="r mono ${t.pnl >= 0 ? 'up' : 'dn'}">${t.pnl >= 0 ? '+' : ''}$${t.pnl.toFixed(2)}</td></tr>`));
   drawEq(B.curve);
+  renderCards(B, w);
   const t2 = B.al.filter(r => r.m2), c2 = t2.filter(r => r.m2.cls !== 'open');
   const n = k => c2.filter(r => r.m2.cls === k).length, usd2 = c2.reduce((a, r) => a + r.m2.usd, 0), un2 = t2.filter(r => r.m2.cls === 'open').reduce((a, r) => a + r.m2.usd, 0);
   const avg2 = c2.length ? c2.reduce((a, r) => a + r.m2.net, 0) / c2.length : null;
@@ -102,6 +105,60 @@ function paperSlow(force) {
   const ic = { win: '🟢', loss: '🔴', even: '⚪', open: '⏳' };
   $('#pp2T').innerHTML = tbl([['coin'], ['pattern'], ['signal'], ['result'], ['best TP', 'r'], ['net', 'r'], ['P&L', 'r']],
     t2.slice().reverse().map(r => `<tr><td>${sym(r)}</td><td>${esc(r.name)} · ${r.strength}/8</td><td class="mono">${fmtD(r.t)} ${fmtT(r.t)}</td><td>${ic[r.m2.cls]}${r.m2.exit_t ? ` <span class="mono mut">${fmtD(r.m2.exit_t)} ${fmtT(r.m2.exit_t)}</span>` : ''}</td><td class="r mono">${r.m2.best}</td><td class="r mono ${r.m2.net >= 0 ? 'up' : 'dn'}">${pc(r.m2.net)}</td><td class="r mono ${r.m2.usd >= 0 ? 'up' : 'dn'}">${r.m2.usd >= 0 ? '+' : ''}$${r.m2.usd.toFixed(2)}</td></tr>`));
+}
+/* ---------- isolated-profit cards (Mohammad's method) ----------
+ * Fixed $1,000. Every closed trade's P&L goes to a separate profit wallet; losses are paid from that wallet so the
+ * trading capital goes back to $1,000; whatever is left in the wallet is withdrawn automatically at the end of each
+ * week (Friday 24:00 Jordan time). Open trades are never force-closed. A manual withdrawal can also be recorded
+ * here (paper only — saved on this device). */
+const WK = 7 * 864e5, JO = 3 * 36e5;
+function weekEnd(ms) { const d = new Date(ms + JO), dow = d.getUTCDay(), base = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - JO; return base + ((6 - dow + 7) % 7 || 7) * 864e5; } // next Saturday 00:00 Jordan
+function dayStart(ms) { const d = new Date(ms + JO); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - JO; }
+function manualWd(id) { try { return JSON.parse(localStorage.getItem('hs_wd_' + id) || '[]'); } catch (e) { return []; } }
+function isoCard(id, title, sub, list, since) {
+  const now = Date.now(), closed = list.filter(t => !t.open && t.x).sort((a, b) => a.x - b.x), open = list.filter(t => t.open);
+  const ev = closed.map(t => ({ t: t.x, k: 'tr', v: t.usd })).concat(manualWd(id).map(w => ({ t: w.t, k: 'man', v: w.usd })));
+  if (closed.length) for (let w = weekEnd(closed[0].x); w <= now; w += WK) ev.push({ t: w, k: 'wk' });
+  ev.sort((a, b) => a.t - b.t || (a.k === 'tr' ? -1 : 1));
+  let wallet = 0, withdrawn = 0, lastWd = null, minWallet = 0;
+  for (const e of ev) {
+    if (e.k === 'tr') { wallet += e.v; minWallet = Math.min(minWallet, wallet); }
+    else if (wallet > 0) { const v = e.k === 'man' ? Math.min(wallet, e.v) : wallet; wallet -= v; withdrawn += v; lastWd = { t: e.t, v, k: e.k }; }
+  }
+  const realized = closed.reduce((a, t) => a + t.usd, 0), unreal = open.reduce((a, t) => a + t.usd, 0);
+  const today = closed.filter(t => t.x >= dayStart(now)).reduce((a, t) => a + t.usd, 0);
+  const as = list.map(t => t.a).filter(Number.isFinite), first = as.length ? Math.min(...as) : null;
+  if (!Number.isFinite(since)) since = null;
+  const days = ms => Math.max(.1, (now - ms) / 864e5), $u = v => `<bdi dir="ltr">${v >= 0 ? '+' : '-'}$${Math.abs(v).toFixed(2)}</bdi>`, p = v => `<bdi dir="ltr">${v >= 0 ? '+' : ''}${(v / 10).toFixed(2)}%</bdi>`;
+  const avgSince = since ? realized / days(since) : null, avgFirst = first ? realized / days(first) : null;
+  return `<div class="pcard" data-id="${id}">
+    <div class="pc-t">💳 بطاقة الأرباح المعزولة — ${title}</div><div class="pc-s">${sub}</div>
+    <div class="pc-big"><bdi dir="ltr">${realized < 0 ? '-' : ''}$${Math.abs(realized).toFixed(2)}</bdi></div><div class="pc-pct">${p(realized)} من رأس المال</div>
+    <div class="pc-l">ربح اليوم (صفقات مغلقة): <b>${$u(today)}</b> (${p(today)}) | ⏳ مفتوح الآن: <b>${$u(unreal)}</b></div>
+    ${since ? `<div class="pc-l">⏱️ شغّال منذ ${fmtD(since)} (${days(since).toFixed(1)} يوم) — متوسط الربح: <b>${$u(avgSince)}</b> في اليوم (${p(avgSince)})</div>` : ''}
+    ${first ? `<div class="pc-l">🎯 أول صفقة فعلية: ${fmtD(first)} (${days(first).toFixed(1)} يوم) — المتوسط منذها: <b>${$u(avgFirst)}</b> في اليوم (${p(avgFirst)})</div>` : '<div class="pc-l">🎯 لا صفقات فعلية بعد.</div>'}
+    <div class="pc-l">🛡️ أدنى نقطة للمحفظة المعزولة: <b>${$u(minWallet)}</b>${wallet < 0 ? ` · ⚠️ عجز ${$u(wallet)} يُعوَّض من الأرباح القادمة قبل أي سحب` : ''}</div>
+    <div class="pc-f">الربح المغلق ${p(realized)} (${$u(realized)}) على رأس مال ثابت $1,000 بدون تراكب. السحب التلقائي: كل جمعة 24:00 بتوقيت الأردن، يُسحب كل ما في المحفظة المعزولة إذا كان موجباً.</div>
+    <div class="pc-w">📤 ${withdrawn > 0 ? `تم سحب <b><bdi dir="ltr">$${withdrawn.toFixed(2)}</bdi></b> حتى الآن${lastWd ? ` · آخر سحب ${fmtD(lastWd.t)} (<bdi dir="ltr">$${lastWd.v.toFixed(2)}</bdi>${lastWd.k === 'man' ? '، يدوي' : '، أسبوعي'})` : ''}` : 'لم يتم أي سحب بعد.'}</div>
+    <button class="pc-b" data-wd="${id}" data-v="${wallet.toFixed(2)}"${wallet > 0 ? '' : ' disabled'}>💸 سحب المعزول (<bdi dir="ltr">$${Math.max(0, wallet).toFixed(2)}</bdi>)</button>
+  </div>`;
+}
+function renderCards(B, w) {
+  const el = $('#pcards'); if (!el) return;
+  const b1 = B.closed.map(t => ({ a: t.entry_t || t.t, x: t.exit_t, usd: t.pnl })).concat(B.open.map(t => ({ a: t.entry_t || t.t, usd: t.pnl, open: true })));
+  const b2 = B.al.filter(r => r.m2).map(r => ({ a: r.entry_t || r.t, x: r.m2.cls === 'open' ? null : r.m2.exit_t, usd: r.m2.usd, open: r.m2.cls === 'open' }));
+  let html = isoCard('b1', 'البوت 1 (إدارة محمد)', 'كل إشارة $100 (نصفها E1 ونصفها E2) · الصفقة كاملة مفتوحة مع ستوب متحرك', b1, w.from) +
+    isoCard('b2', 'البوت 2 (إدارة صهيب)', 'بيع 50% عند الهدف 1 · 25% عند الهدف 3 · 25% عند الهدف 5', b2, w.from);
+  const L = S.learn;
+  if (L && L.ok && L.trades && HS.TF === '1h') html += isoCard('b3', 'البوت 3 (المتعلّم)', 'مخاطرة 1% بالصفقة · 5 مقاعد · قرار المجلس', (L.ledger || L.trades).map(t => ({ a: t.t, x: t.open ? null : t.x, usd: t.usd, open: t.open })), L.from || null);
+  el.innerHTML = html;
+  el.querySelectorAll('[data-wd]').forEach(b => b.onclick = () => {
+    const v = +b.dataset.v; if (!(v > 0)) return;
+    if (!confirm(`تسجيل سحب ورقي بقيمة $${v.toFixed(2)}؟ (للتجربة فقط — لا يوجد مال حقيقي)`)) return;
+    const k = 'hs_wd_' + b.dataset.wd, l = manualWd(b.dataset.wd); l.push({ t: Date.now(), usd: v });
+    try { localStorage.setItem(k, JSON.stringify(l)); } catch (e) {}
+    paperSlow(true);
+  });
 }
 function drawEq(curve) {
   if (!cvEq) return;

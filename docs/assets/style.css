@@ -311,3 +311,12 @@ body.light .tabs a.on{color:#1d4ed8}
 
 .tfsel{height:36px;border-radius:10px;border:1px solid var(--line2);background:transparent;color:inherit;font:600 13px/1 ui-monospace,monospace;padding:0 6px;flex:none}
 .tfsel option{color:#000}
+
+.pcards{display:grid;gap:12px;margin-bottom:14px}
+.pcard{border-radius:20px;padding:18px 18px 16px;background:linear-gradient(135deg,#B4560A,#F59E0B);color:#fff;direction:rtl;box-shadow:0 8px 24px rgba(0,0,0,.25)}
+.pcard .pc-t{font-weight:700;font-size:15px}.pcard .pc-s{font-size:13px;opacity:.9;margin:4px 0 8px}
+.pcard .pc-big{font:800 36px/1.15 ui-monospace,monospace;margin:6px 0 2px;text-align:right}.pcard .pc-pct{font-weight:700;font-size:15px;margin-bottom:10px}
+.pcard .pc-l{font-size:14px;line-height:1.7;margin:4px 0}.pcard .pc-f{font-size:12.5px;opacity:.7;margin:8px 0}
+.pcard .pc-w{background:rgba(0,0,0,.18);border-radius:12px;padding:10px 12px;font-size:13.5px;margin:10px 0}
+.pcard .pc-b{background:#0b0f17;color:#F5B942;border:0;border-radius:12px;padding:11px 16px;font-weight:700;font-size:14px}
+.pcard .pc-b:disabled{opacity:.45}
