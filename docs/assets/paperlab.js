@@ -59,8 +59,19 @@ function paperMount(el) {
       <div class="note">التداول الورقي فوق يبدأ ثابتاً من <b>${fmtD(P0())}</b> ولا يتغيّر. لرؤية أي فترة أخرى اختر التاريخ هنا — يُحسب على هذا الجهاز فقط عند الضغط، ولا يغيّر شيئاً فوق.</div>
       <div class="bt-row"><label>باك تست من <input type="date" id="btFrom"></label><label>إلى <input type="date" id="btTo"></label></div>
       <div class="bt-row">${[7, 30, 60, 90].map(d => `<button class="btn" data-btd="${d}">منذ ${d} يوم</button>`).join('')}</div>
-      <div class="bt-row"><label>أقل قوة للإشارة <select id="btStr">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(x => `<option value="${x}"${x === (+HS.BOT.min_strength || 0) ? ' selected' : ''}>${x} / 8</option>`).join('')}</select></label>
-      <span class="mut" style="font-size:12px">تقدر تغيّرها بعد ما يخلص الباك تست وتشوف الفرق فوراً</span></div>
+      <button class="btn" id="btSetBtn" style="margin-top:10px">⚙️ إعدادات الباك تست (جرّب أي إعدادات)</button>
+      <div id="btSet" class="bt-set hide">
+        <div class="note">هذه الإعدادات للتجربة هنا فقط — لا تغيّر القناة. غيّرها بعد ما يخلص الباك تست وتتحدّث النتيجة فوراً. الفريم هو المختار فوق (${esc(HS.TF)}).</div>
+        <div class="bt-row"><label>أقل قوة <select id="btStr">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(x => `<option value="${x}"${x === (+HS.BOT.min_strength || 0) ? ' selected' : ''}>${x} / 8</option>`).join('')}</select></label>
+          <label>أقل عائد/مخاطرة <select id="btRR">${[['0', 'أي نسبة'], ['1', '1:1'], ['1.5', '1.5:1'], ['2', '2:1'], ['2.5', '2.5:1'], ['3', '3:1']].map(([v, n]) => `<option value="${v}"${v === String(HS.rrNum() || 0) ? ' selected' : ''}>${n}</option>`).join('')}</select></label></div>
+        <div class="bt-row"><label>الستوب من <input type="number" id="btSl1" step="0.1" min="0" value="${HS.BOT.min_stop_loss}">%</label><label>إلى <input type="number" id="btSl2" step="0.1" min="0" value="${HS.BOT.max_stop_loss}">%</label></div>
+        <div class="bt-row"><label>رأس المال $ <input type="number" id="btCap" step="100" min="100" value="1000"></label></div>
+        <div class="bt-row"><label>حجم الصفقة <select id="btMode"><option value="fixed">مبلغ ثابت لكل إشارة</option><option value="risk">مخاطرة ثابتة من رأس المال (طريقة صهيب)</option></select></label></div>
+        <div class="bt-row" id="btFixedRow"><label>المبلغ لكل إشارة $ <input type="number" id="btAmt" step="10" min="10" value="100"></label><span class="mut" style="font-size:12px">نصفه عند الدخول 1 ونصفه عند الدخول 2</span></div>
+        <div class="bt-row hide" id="btRiskRow"><label>المخاطرة لكل صفقة % <input type="number" id="btRisk" step="0.1" min="0.1" value="0.5"></label><span class="mut" style="font-size:12px">حجم الصفقة = رأس المال × المخاطرة ÷ نسبة الستوب (بحد أقصى رأس المال)</span></div>
+        <div class="sl" style="margin:10px 0 6px">النماذج</div>
+        <div class="pats">${HS.NAMES_ALL.map(n => `<label class="chip"><input type="checkbox" data-btp="${esc(n)}"${(HS.BOT.visible || HS.NAMES_ALL).includes(n) ? ' checked' : ''}><span>${esc(n)}</span></label>`).join('')}</div>
+      </div>
       <button class="app primary" id="btRun" style="width:100%;justify-content:center;margin-top:10px">▶️ شغّل الباك تست وانظر كم أصبحت المحفظة</button>
       <div id="btOut" class="bt-out"></div></div></div>
     <div class="kgrid" id="ppK"></div>
@@ -84,7 +95,9 @@ function paperMount(el) {
     if (!(from < to)) { $('#btOut').innerHTML = '<div class="note">اختر تاريخ بداية قبل تاريخ النهاية.</div>'; return; }
     HS.runBacktest(from, Math.min(to, Date.now())); btRender();
   };
-  $('#btStr').onchange = btRender;
+  $('#btSetBtn').onclick = () => $('#btSet').classList.toggle('hide');
+  $('#btMode').onchange = () => { const r = $('#btMode').value === 'risk'; $('#btRiskRow').classList.toggle('hide', !r); $('#btFixedRow').classList.toggle('hide', r); btRender(); };
+  $('#btSet').querySelectorAll('input,select').forEach(x => { if (x.id !== 'btMode') x.addEventListener(x.type === 'checkbox' || x.tagName === 'SELECT' ? 'change' : 'input', btRender); });
   HS.onBt = btRender; btRender();
   paperSlow(true);
 }
@@ -97,19 +110,36 @@ function btRender() {
     return;
   }
   if (bt.done.err) { el.innerHTML = `<div class="note">تعذّر الباك تست: ${esc(bt.done.err)}</div>`; return; }
-  const minS = +(($('#btStr') || {}).value || 0);
-  const recs = []; for (const v of bt.recs.values()) for (const r of v.recs) if (r.dir === 'Bullish' && r.strength >= minS) recs.push(r);
-  const B = book(recs.sort((a, b) => a.t - b.t)), days = Math.max(1, (bt.to - bt.from) / 864e5);
-  const t2 = B.al.filter(r => r.m2), c2 = t2.filter(r => r.m2.cls !== 'open'), usd2 = c2.reduce((a, r) => a + r.m2.usd, 0);
-  const n2 = k => c2.filter(r => r.m2.cls === k).length;
+  const val = (id, d) => { const e = $('#' + id); const v = e ? parseFloat(e.value) : NaN; return Number.isFinite(v) ? v : d; };
+  const minS = val('btStr', 0), minRR = val('btRR', 0), sl1 = val('btSl1', 0), sl2 = val('btSl2', 100), cap = Math.max(1, val('btCap', 1000));
+  const mode = ($('#btMode') || {}).value || 'fixed', amt = Math.max(1, val('btAmt', 100)), riskPct = Math.max(0.01, val('btRisk', 0.5));
+  const pats = new Set([...document.querySelectorAll('[data-btp]')].filter(x => x.checked).map(x => x.dataset.btp));
+  const recs = []; for (const v of bt.recs.values()) for (const r of v.recs)
+    if (r.dir === 'Bullish' && r.strength >= minS && (r.rrr == null || r.rrr >= minRR - 1e-9) && r.sl_pct >= sl1 - 1e-9 && r.sl_pct <= sl2 + 1e-9 && (!pats.size || pats.has(r.name))) recs.push(r);
+  recs.sort((a, b) => a.t - b.t);
+  // size of the whole position (both entries) for each signal; bot 1 / bot 2 results are per $100 → scaled
+  const size = r => mode === 'risk' ? Math.min(cap, cap * riskPct / Math.max(0.05, r.sl_pct)) : amt;
+  const days = Math.max(1, (bt.to - bt.from) / 864e5);
+  let n = 0, ent = 0, canc = 0, r1 = 0, u1 = 0, c1 = 0, w1 = 0, l1 = 0, r2 = 0, u2 = 0, wn2 = 0, ls2 = 0, ev2 = 0, maxSz = 0, minSz = Infinity;
+  for (const r of recs) {
+    n++; if (r.result === 'cancelled') canc++;
+    if (!r.entered) continue; ent++;
+    const k = size(r) / 100; maxSz = Math.max(maxSz, size(r)); minSz = Math.min(minSz, size(r));
+    const inv = r.both ? 100 : 50;
+    if (r.result === 'closed') { const p = k * inv * (realG(r) - FEE) / 100; r1 += p; c1++; if (p >= 0) w1++; else l1++; }
+    else if (r.result === 'open') u1 += k * inv * (liveGain(r) - FEE) / 100;
+    if (r.m2) { if (r.m2.cls === 'open') u2 += k * r.m2.usd; else { r2 += k * r.m2.usd; if (r.m2.cls === 'win') wn2++; else if (r.m2.cls === 'loss') ls2++; else ev2++; } }
+  }
   const $u = v => `<bdi dir="ltr" class="${v >= 0 ? 'up' : 'dn'}">${v >= 0 ? '+' : '-'}$${Math.abs(v).toFixed(2)}</bdi>`;
-  el.innerHTML = `<div class="eyebrow" style="margin:12px 0 6px">نتيجة الباك تست: من <span class="num">${fmtD(bt.from)}</span> إلى <span class="num">${fmtD(bt.to)}</span> (<span class="num">${days.toFixed(0)}</span> يوم) · قوة <span class="num">${minS}</span>+ · رأس مال ثابت $1,000 · $100 لكل إشارة</div>
-    <div class="kgrid">${kpi('الإشارات', B.al.length, `${B.trades.length} دخلت · ${B.cancelled.length} ألغيت`)}
-    ${kpi('البوت 1 — مغلق', $u(B.realized), `${B.closed.length} صفقة · مفتوح ${$u(B.unreal)}`)}
-    ${kpi('البوت 1 — بالشهر', $u(B.realized / days * 30), `نسبة الهدف 1: ${B.resolved ? (100 * B.wins / B.resolved).toFixed(0) + '%' : '—'}`)}
-    ${kpi('البوت 2 — مغلق', $u(usd2), `🟢${n2('win')} 🔴${n2('loss')} ⚪${n2('even')}`)}
-    ${kpi('البوت 2 — بالشهر', $u(usd2 / days * 30), 'إدارة صهيب')}</div>
-    <div class="note">الباك تست للبوتين 1 و2 فقط (البوت 3 يتعلّم تراكمياً ولا يُعاد على فترة مختارة).</div>`;
+  const wal = v => `<bdi dir="ltr">$${(cap + v).toFixed(2)}</bdi>`;
+  const how = mode === 'risk' ? `مخاطرة ${riskPct}% لكل صفقة (حجم ${ent ? '$' + minSz.toFixed(0) + '–$' + maxSz.toFixed(0) : '—'})` : `$${amt} لكل إشارة`;
+  el.innerHTML = `<div class="eyebrow" style="margin:12px 0 6px">نتيجة الباك تست: من <span class="num">${fmtD(bt.from)}</span> إلى <span class="num">${fmtD(bt.to)}</span> (<span class="num">${days.toFixed(0)}</span> يوم) · ${esc(HS.TF)} · قوة ${minS}+ · RRR ${minRR || 'أي'} · ستوب ${sl1}–${sl2}% · رأس مال $${cap} · ${how}</div>
+    <div class="kgrid">${kpi('الإشارات', n, `${ent} دخلت · ${canc} ألغيت`)}
+    ${kpi('البوت 1 — المحفظة أصبحت', wal(r1), `${$u(r1)} مغلق · مفتوح ${$u(u1)}`)}
+    ${kpi('البوت 1 — بالشهر', $u(r1 / days * 30), `${c1} صفقة · ${w1} رابحة · ${l1} خاسرة`)}
+    ${kpi('البوت 2 — المحفظة أصبحت', wal(r2), `${$u(r2)} مغلق · مفتوح ${$u(u2)}`)}
+    ${kpi('البوت 2 — بالشهر', $u(r2 / days * 30), `🟢${wn2} 🔴${ls2} ⚪${ev2}`)}</div>
+    <div class="note">البوت 1 = إدارة محمد (الصفقة كاملة مع ستوب متحرك) · البوت 2 = إدارة صهيب (بيع 50% عند الهدف 1، 25% عند 3، 25% عند 5). رأس المال ثابت والأرباح غير مركّبة؛ لا يوجد حد لعدد الصفقات المفتوحة معاً. الباك تست للبوتين 1 و2 فقط.</div>`;
 }
 function tbl(head, rows) { return `<table class="tbl"><thead><tr>${head.map(h => `<th class="${h[1] || ''}">${h[0]}</th>`).join('')}</tr></thead><tbody>${rows.join('') || `<tr><td colspan="${head.length}" class="mut" style="padding:16px">—</td></tr>`}</tbody></table>`; }
 let lastPaper = 0;

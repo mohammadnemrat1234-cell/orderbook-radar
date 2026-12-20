@@ -623,7 +623,7 @@ HS.loadLab = async function () {
 };
 HS.runBacktest = (from, to) => { S.bt = { recs: new Map(), running: true, prog: null, done: null, from, to }; W.postMessage({ cmd: 'backtest', from, to }); };
 setInterval(() => { if (S.paperAt && Date.now() - S.paperAt > 70 * 6e4) loadPaper(); }, 10 * 6e4);   // pick up the next hourly update
-Object.assign(HS, { PAPER_START });
+Object.assign(HS, { PAPER_START, NAMES_ALL: ['Gartley', 'Bat', 'Alt Bat', 'Butterfly', 'Shark', 'Crab', 'Deep Crab', 'Lightning Bolt'] });
 
 /* ---------- boot ---------- */
 HS.boot = async function () {
@@ -631,7 +631,7 @@ HS.boot = async function () {
   const sp = Q.get('s'); if (sp) { S.focus = sp.toUpperCase(); S.userFocus = true; }
   // the scanner (V50 engine) runs in a worker so the page stays smooth
   await loadSettings();
-  W = new Worker('assets/worker.js?v=31');
+  W = new Worker('assets/worker.js?v=32');
   W.onmessage = e => onWorker(e.data);
   W.onerror = e => HS.log('err', 'worker error: ' + (e.message || e));
   window.addEventListener('hashchange', route);

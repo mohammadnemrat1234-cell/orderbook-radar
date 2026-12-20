@@ -295,7 +295,7 @@ async function backtest(from, to) {            // all strengths: the page filter
     buildBtc();
     let n = 0;
     for (const s of COINS) {
-      const r = replayCoin(s, from, { min_strength: 0 });
+      const r = replayCoin(s, from, { min_strength: 0, minimum_rrr: 'All Ratios', min_stop_loss: 0, max_stop_loss: 30, visible: H.NAMES.slice() });
       n++;
       if (r) { r.recs = r.recs.filter(x => x.t >= from && x.t <= to && x.alert); post('bt', r); }
       post('btProgress', { stage: 'replay', done: n, total: COINS.length });

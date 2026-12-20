@@ -370,3 +370,7 @@ body.light .sp-book,body.light .sp-wallet{background:#fff}
 #langBtn{font:800 15px var(--ar)}
 html[data-ui=ar] body *{letter-spacing:0!important}
 @media (max-width:520px){.topbar{gap:7px;padding:8px 10px}.join span{display:none}.join{padding:9px 10px}.brand small{font-size:9px;letter-spacing:.06em}.brand{font-size:14px}.tfsel{padding:6px 4px}}
+.bt-set{margin-top:10px;padding:10px;border:1px dashed var(--line2);border-radius:12px}
+.bt-row input[type=number]{width:84px;background:rgba(255,255,255,.05);border:1px solid var(--line2);color:inherit;border-radius:10px;padding:7px 8px;font:inherit}
+.bt-set .pats{display:flex;flex-wrap:wrap;gap:8px}.bt-set .chip{display:inline-flex;border:0;padding:0;font-family:var(--ar)}.bt-set .chip input{display:none}.bt-set .chip span{padding:7px 12px;border-radius:99px;border:1px solid var(--line2);font-size:13px;cursor:pointer;color:var(--muted);letter-spacing:0}.bt-set .chip input:checked+span{background:rgba(37,99,235,.18);border-color:rgba(96,165,250,.55);color:#fff}
+body.light .bt-set .chip input:checked+span{color:#1d4ed8}
