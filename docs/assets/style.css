@@ -368,4 +368,4 @@ body.light .tabs a.on{color:#1d4ed8}
 body.light .sp-book,body.light .sp-wallet{background:#fff}
 @media (max-width:760px){.tabs{grid-template-columns:repeat(6,1fr)}.tabs a{font-size:10px}}
 #langBtn{font:800 15px var(--ar)}
-html[lang=ar] body *{letter-spacing:0!important}
+html[data-ui=ar] body *{letter-spacing:0!important}

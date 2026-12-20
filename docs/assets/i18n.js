@@ -64,7 +64,7 @@ const obs = new MutationObserver(ms => {
   if (!raf) raf = requestAnimationFrame(() => { raf = 0; const q = queued; queued = new Set(); q.forEach(walk); });
 });
 function apply() {
-  document.documentElement.lang = lang;
+  document.documentElement.dataset.ui = lang;
   const b = document.getElementById('langBtn'); if (b) b.textContent = lang === 'ar' ? 'EN' : 'ع';
   if (lang === 'ar') walk(document.body);
 }
