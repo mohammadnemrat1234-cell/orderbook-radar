@@ -179,7 +179,7 @@ function buildBtc() {
   if (!rows) return;
   for (let k = 24; k < rows.length; k++) btcRet.set(String(rows[k][0]), 100 * (rows[k][4] / rows[k - 24][4] - 1));
 }
-function replayCoin(sym, fromMs) {
+function replayCoin(sym, fromMs, cfgOver) {
   let cs = toCandles(store.get(sym) || []);
   if (cs.length < 900) return null;
   if (fromMs != null) {                      // replay from a chosen date (paper start / backtest), 799 warm-up candles before it
@@ -187,7 +187,7 @@ function replayCoin(sym, fromMs) {
     cs = cs.slice(Math.max(0, k - 799));
     if (cs.length < 900) return null;
   } else cs = cs.slice(-(799 + REPLAY_MAX));
-  const cfg = H.Settings(Object.assign({ tick_size: ticks[sym] }, CFG));
+  const cfg = H.Settings(Object.assign({ tick_size: ticks[sym] }, CFG, cfgOver || {}));
   const t0 = performance.now();
   const recs = H.replay(cs, cfg, { candidates: true });
   for (const r of recs) {
@@ -279,7 +279,7 @@ async function cycle(reason) {
 }
 
 /* ---------- on-demand backtest: the user picks the dates; older history is fetched only for this ---------- */
-async function backtest(from, to) {
+async function backtest(from, to) {            // all strengths: the page filters by the strength the user picks
   while (busy) await sleep(500);
   busy = true;
   try {
@@ -295,9 +295,9 @@ async function backtest(from, to) {
     buildBtc();
     let n = 0;
     for (const s of COINS) {
-      const r = replayCoin(s, from);
+      const r = replayCoin(s, from, { min_strength: 0 });
       n++;
-      if (r) { r.recs = r.recs.filter(x => x.t >= from && x.t <= to); post('bt', r); }
+      if (r) { r.recs = r.recs.filter(x => x.t >= from && x.t <= to && x.alert); post('bt', r); }
       post('btProgress', { stage: 'replay', done: n, total: COINS.length });
       if (n % 4 === 0) await sleep(0);
     }

@@ -68,6 +68,8 @@ function paperMount(el) {
       <div class="note">التداول الورقي فوق يبدأ ثابتاً من <b>${fmtD(P0())}</b> ولا يتغيّر. لرؤية أي فترة أخرى اختر التاريخ هنا — يُحسب على هذا الجهاز فقط عند الضغط، ولا يغيّر شيئاً فوق.</div>
       <div class="bt-row"><label>باك تست من <input type="date" id="btFrom"></label><label>إلى <input type="date" id="btTo"></label></div>
       <div class="bt-row">${[7, 30, 60, 90].map(d => `<button class="btn" data-btd="${d}">منذ ${d} يوم</button>`).join('')}</div>
+      <div class="bt-row"><label>أقل قوة للإشارة <select id="btStr">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(x => `<option value="${x}"${x === (+HS.BOT.min_strength || 0) ? ' selected' : ''}>${x} / 8</option>`).join('')}</select></label>
+      <span class="mut" style="font-size:12px">تقدر تغيّرها بعد ما يخلص الباك تست وتشوف الفرق فوراً</span></div>
       <button class="app primary" id="btRun" style="width:100%;justify-content:center;margin-top:10px">▶️ شغّل الباك تست</button>
       <div id="btOut" class="bt-out"></div></div></div>
     <div id="lrnBox"></div>
@@ -82,6 +84,7 @@ function paperMount(el) {
     if (!(from < to)) { $('#btOut').innerHTML = '<div class="note">اختر تاريخ بداية قبل تاريخ النهاية.</div>'; return; }
     HS.runBacktest(from, Math.min(to, Date.now())); btRender();
   };
+  $('#btStr').onchange = btRender;
   HS.onBt = btRender; btRender();
   paperSlow(true);
 }
@@ -94,12 +97,13 @@ function btRender() {
     return;
   }
   if (bt.done.err) { el.innerHTML = `<div class="note">تعذّر الباك تست: ${esc(bt.done.err)}</div>`; return; }
-  const recs = []; for (const v of bt.recs.values()) for (const r of v.recs) if (r.dir === 'Bullish') recs.push(r);
+  const minS = +(($('#btStr') || {}).value || 0);
+  const recs = []; for (const v of bt.recs.values()) for (const r of v.recs) if (r.dir === 'Bullish' && r.strength >= minS) recs.push(r);
   const B = book(recs.sort((a, b) => a.t - b.t)), days = Math.max(1, (bt.to - bt.from) / 864e5);
   const t2 = B.al.filter(r => r.m2), c2 = t2.filter(r => r.m2.cls !== 'open'), usd2 = c2.reduce((a, r) => a + r.m2.usd, 0);
   const n2 = k => c2.filter(r => r.m2.cls === k).length;
   const $u = v => `<bdi dir="ltr" class="${v >= 0 ? 'up' : 'dn'}">${v >= 0 ? '+' : '-'}$${Math.abs(v).toFixed(2)}</bdi>`;
-  el.innerHTML = `<div class="eyebrow" style="margin:12px 0 6px">نتيجة الباك تست: من <span class="num">${fmtD(bt.from)}</span> إلى <span class="num">${fmtD(bt.to)}</span> (<span class="num">${days.toFixed(0)}</span> يوم) · رأس مال ثابت $1,000 · $100 لكل إشارة</div>
+  el.innerHTML = `<div class="eyebrow" style="margin:12px 0 6px">نتيجة الباك تست: من <span class="num">${fmtD(bt.from)}</span> إلى <span class="num">${fmtD(bt.to)}</span> (<span class="num">${days.toFixed(0)}</span> يوم) · قوة <span class="num">${minS}</span>+ · رأس مال ثابت $1,000 · $100 لكل إشارة</div>
     <div class="kgrid">${kpi('الإشارات', B.al.length, `${B.trades.length} دخلت · ${B.cancelled.length} ألغيت`)}
     ${kpi('البوت 1 — مغلق', $u(B.realized), `${B.closed.length} صفقة · مفتوح ${$u(B.unreal)}`)}
     ${kpi('البوت 1 — بالشهر', $u(B.realized / days * 30), `نسبة الهدف 1: ${B.resolved ? (100 * B.wins / B.resolved).toFixed(0) + '%' : '—'}`)}
