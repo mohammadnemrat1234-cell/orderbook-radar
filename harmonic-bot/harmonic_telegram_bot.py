@@ -1225,6 +1225,7 @@ MINIMUM_RRR = '1:1'
 APEX_NEAR_PCT = 0.6                  # near-entry APEX zone: ENTRY 1 < price <= ENTRY 1 * 1.006
 APEX_STOP_TARGET = 4                 # no more APEX once price reaches T4 before entry
 BOLT_OFF = True                      # no Lightning Bolt notifications at all (Mohammad, 21-12-2026)
+CALCULATED_BARS, LOOKBACK = 800, 400   # Historical Calculation / Historical Search (Suhaib, 21-12-2026)
 GMT3 = timezone(timedelta(hours=3))  # every time in the channel is GMT+3
 POLL_SEC = 15                        # live price check interval
 MAX_TRACK_DAYS = 30                  # a pattern that never fills is dropped silently after this (open trades never)
@@ -1735,6 +1736,7 @@ CANCEL_REASONS = {'c': 'Price broke above point C before entry.',
 def make_settings(tick):
     """Channel settings (Suhaib V50 spec). Everything not listed = V50 defaults (crab 1.618, Bolt PRZ Both, 400/140 bars)."""
     return Settings(tick_size=tick, patterns_type=DIRECTION, prospective_threshold=PROSPECTIVE_THRESHOLD,
+                    calculated_bars=CALCULATED_BARS, lookback=LOOKBACK,
                     min_strength=MIN_STRENGTH, min_stop_loss=MIN_STOP_LOSS, max_stop_loss=MAX_STOP_LOSS,
                     minimum_rrr=MINIMUM_RRR, high_precision_only=False, overlap_mode="Don't Repeat Same Pattern",
                     stop_loss_method='Below OBs', stop_loss_type='Candle Close', trailing_type='2-Target Trailing',
