@@ -2533,7 +2533,8 @@ def run_bot(first=True):
     if CHANNEL_ON:   # Mohammad: say it in the channel, so a burst of missed signals right after is understood
         tg_send('🟢 البوت يعمل الآن — Signal Bot is Online\n'
                 + (f'⏪ Signals missed during the last {round(ch * 60)} minutes are being sent now (marked "Missed Signal").\n' if ch > 0 else '')
-                + time_line(int(time.time() * 1000)), silent=True, dedupe=False)
+                + time_line(int(time.time() * 1000)),
+                [[{'text': '🌐 ادخل الموقع', 'url': SITE_URL, 'style': 'primary'}]], silent=True, dedupe=False)
     run_cycle(TIMEFRAMES, ticks, state, catchup_hours=ch)
     last_info = time.time()
     while True:
