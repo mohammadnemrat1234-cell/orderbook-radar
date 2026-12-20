@@ -269,6 +269,9 @@ function onWorker(m) {
       break;
     case 'corr': S.links = m.links; break;
     case 'learn': if (m.ok) { S.learn = m; S.learnErr = null; } else S.learnErr = m.why; break;
+    case 'bt': S.bt.recs.set(m.sym, m); break;
+    case 'btProgress': S.bt.prog = m; if (HS.onBt) HS.onBt(); break;
+    case 'btDone': S.bt.running = false; S.bt.done = m; if (HS.onBt) HS.onBt(); break;
     case 'candles': {
       S.candleCache.set(m.sym, { rows: m.rows, at: Date.now() });
       const pnd = pending.get(m.sym); if (pnd) { pending.delete(m.sym); pnd.res(m.rows); }
@@ -584,13 +587,48 @@ function goMode() {
   if (HS.mobile) setTimeout(() => { location.href = L.app; }, 60);
 }
 
+/* ---------- paper trading: ready-made results (GitHub, hourly) ---------- */
+const PAPER_START = Date.parse('2026-12-01T00:00:00+03:00');        // paper trading starts 1/12/2026
+const PAPER_URL = 'https://raw.githubusercontent.com/mohammadnemrat1234-cell/orderbook-radar/data/';
+S.bt = { recs: new Map(), running: false, prog: null, done: null };
+async function loadPaper() {
+  try {
+    const r = await fetch(`${PAPER_URL}paper_${TF}.json?h=${Math.floor(Date.now() / 6e5)}`, { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    if (Date.now() - j.at > 3 * 36e5) throw new Error('stale');         // older than 3 hours: compute here instead
+    S.replay.clear(); for (const v of j.replay) S.replay.set(v.sym, v);
+    if (j.learn && j.learn.ok) S.learn = j.learn;
+    S.paperAt = j.at; S.replayAt = Date.now(); S.phase = 'idle'; S.labLoaded = false;
+    HS.log('sys', `paper results loaded (computed on GitHub ${Math.round((Date.now() - j.at) / 6e4)} min ago) · ${j.coins} coins`);
+    if (HS.onReplayDone) HS.onReplayDone();
+    return true;
+  } catch (e) { HS.log('warn', 'ready paper results unavailable (' + e.message + ') — computing on this device'); return false; }
+}
+// the learning lab also needs the patterns the bot did NOT send: a second file, loaded only when the lab opens
+HS.loadLab = async function () {
+  if (!S.paperAt || S.labLoaded || S.labLoading) return;
+  S.labLoading = true;
+  try {
+    const r = await fetch(`${PAPER_URL}lab_${TF}.json?h=${Math.floor(S.paperAt / 6e5)}`, { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    for (const v of j.lab) { const x = S.replay.get(v.sym); if (x) x.recs = x.recs.filter(q => q.alert).concat(v.recs).sort((a, b) => a.t - b.t); }
+    S.labLoaded = true; S.replayAt = Date.now();
+  } catch (e) { HS.log('warn', 'lab data unavailable: ' + e.message); S.labLoaded = true; }
+  S.labLoading = false;
+};
+HS.runBacktest = (from, to) => { S.bt = { recs: new Map(), running: true, prog: null, done: null, from, to }; W.postMessage({ cmd: 'backtest', from, to }); };
+setInterval(() => { if (S.paperAt && Date.now() - S.paperAt > 70 * 6e4) loadPaper(); }, 10 * 6e4);   // pick up the next hourly update
+Object.assign(HS, { PAPER_START });
+
 /* ---------- boot ---------- */
 HS.boot = async function () {
   if (Q.get('go')) { $('#tape').classList.add('hide'); goMode(); return; }
   const sp = Q.get('s'); if (sp) { S.focus = sp.toUpperCase(); S.userFocus = true; }
   // the scanner (V50 engine) runs in a worker so the page stays smooth
   await loadSettings();
-  W = new Worker('assets/worker.js?v=27');
+  W = new Worker('assets/worker.js?v=28');
   W.onmessage = e => onWorker(e.data);
   W.onerror = e => HS.log('err', 'worker error: ' + (e.message || e));
   window.addEventListener('hashchange', route);
@@ -599,7 +637,8 @@ HS.boot = async function () {
   await poll24();
   await pollPrices();
   renderTape();
-  W.postMessage({ cmd: 'init', tf: TF, offset: S.offset, cfg: BOT, coins: S.coins, order: S.qv, focus: sp ? sp.toUpperCase() : null });
+  const ready = await loadPaper();                    // paper results computed on GitHub every hour: no waiting here
+  W.postMessage({ cmd: 'init', tf: TF, offset: S.offset, cfg: BOT, coins: S.coins, order: S.qv, focus: sp ? sp.toUpperCase() : null, skipReplay: ready, paperFrom: PAPER_START });
   wsOpen();
   setInterval(pollPrices, 3000);
   setInterval(poll24, 60000);

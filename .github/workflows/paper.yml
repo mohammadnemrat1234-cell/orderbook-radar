@@ -1,0 +1,31 @@
+name: paper-trading
+# Every hour: run the site's own engine (worker.js / engine.js / learner.js in Node) on real Binance Spot candles
+# from 1/12/2026 and publish the paper-trading results to the 'data' branch, so the website shows them instantly.
+# The 'data' branch is a single force-pushed commit (no history growth). No keys, no trading.
+on:
+  schedule: [{ cron: '10 * * * *' }]
+  workflow_dispatch: {}
+permissions:
+  contents: write
+concurrency: { group: paper-trading, cancel-in-progress: false }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - uses: actions/cache@v4
+        with:
+          path: .replay_raw
+          key: replay-raw-${{ github.run_id }}
+          restore-keys: replay-raw-
+      - run: node tools/replay_build.js
+      - run: |
+          cd out
+          git init -q -b data
+          git config user.name "paper-trading bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A && git commit -qm "paper results $(date -u +%FT%TZ)"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data

@@ -8,9 +8,10 @@ const API = 'https://data-api.binance.vision/api/v3';
 const TF_MS = { '5m': 3e5, '15m': 9e5, '30m': 18e5, '1h': 36e5, '2h': 72e5, '4h': 144e5, '1d': 864e5 };
 let TF = '1h', STEP = 36e5, OFFSET = 0, CFG = {}, COINS = [], ticks = {}, quoteVol = {};
 const store = new Map();                  // sym -> [[openTime, o, h, l, c, v], ...] closed candles only
-const MAX_KEEP = 4000;                    // up to ~166 days of 1h history per coin on this device
+let MAX_KEEP = 4000;                       // up to ~166 days of 1h history per coin on this device
 const REPLAY_MAX = 1440;                  // replay at most the last 60 days (keeps phones fast)
 let busy = false, deepenRequested = 0, btcRet = new Map(), learnDeepened = false;
+let SKIP_REPLAY = false, PAPER_FROM = null;                   // the paper results come ready from GitHub (data branch): no replay on this device
 let derivData = null, derivAt = 0;
 async function getDeriv() {                 // futures positioning, rebuilt daily on GitHub from Binance's public archive
   if (derivData && Date.now() - derivAt < 6 * 36e5) return derivData;
@@ -93,9 +94,9 @@ async function refresh(sym) {
   store.set(sym, rows); idbPut(key, rows);
   return rows;
 }
-async function deepen(sym) {                         // one more page of older history
+async function deepen(sym, noCap) {                  // one more page of older history
   const key = sym + '_' + TF, rows = store.get(sym) || [];
-  if (!rows.length || rows.length >= MAX_KEEP) return;
+  if (!rows.length || (!noCap && rows.length >= MAX_KEEP)) return;
   const data = await getJSON(`${API}/klines?symbol=${sym}&interval=${TF}&endTime=${rows[0][0] - 1}&limit=1000`);
   const merged = mergeRows(rows, data);
   store.set(sym, merged); idbPut(key, merged);
@@ -178,10 +179,14 @@ function buildBtc() {
   if (!rows) return;
   for (let k = 24; k < rows.length; k++) btcRet.set(String(rows[k][0]), 100 * (rows[k][4] / rows[k - 24][4] - 1));
 }
-function replayCoin(sym) {
+function replayCoin(sym, fromMs) {
   let cs = toCandles(store.get(sym) || []);
   if (cs.length < 900) return null;
-  cs = cs.slice(-(799 + REPLAY_MAX));
+  if (fromMs != null) {                      // replay from a chosen date (paper start / backtest), 799 warm-up candles before it
+    let k = cs.findIndex(c => Number(c.timestamp) >= fromMs); if (k < 0) return null;
+    cs = cs.slice(Math.max(0, k - 799));
+    if (cs.length < 900) return null;
+  } else cs = cs.slice(-(799 + REPLAY_MAX));
   const cfg = H.Settings(Object.assign({ tick_size: ticks[sym] }, CFG));
   const t0 = performance.now();
   const recs = H.replay(cs, cfg, { candidates: true });
@@ -256,11 +261,12 @@ async function cycle(reason) {
       learnDeepened = true; log('sys', 'learner: fetching older history (one time on this device)');
       for (let p = 0; p < 2; p++) { let dd = 0; await pool(COINS, 4, async s => { try { await deepen(s); } catch (e) {} dd++; post('progress', { phase: 'deepen', done: dd, total: COINS.length, sym: s }); }); }
     }
+    if (SKIP_REPLAY) { post('phase', { phase: 'idle' }); busy = false; return; }
     post('phase', { phase: 'replay' });
     buildBtc();
     n = 0; const allRecs = [];
     for (const s of COINS) {
-      const r = replayCoin(s);
+      const r = replayCoin(s, PAPER_FROM);
       n++;
       if (r) { post('replay', r); for (const x of r.recs) allRecs.push(x); }
       post('progress', { phase: 'replay', done: n, total: COINS.length, sym: s });
@@ -272,10 +278,38 @@ async function cycle(reason) {
   busy = false;
 }
 
+/* ---------- on-demand backtest: the user picks the dates; older history is fetched only for this ---------- */
+async function backtest(from, to) {
+  while (busy) await sleep(500);
+  busy = true;
+  try {
+    const need = from - 800 * STEP;
+    MAX_KEEP = Math.max(MAX_KEEP, Math.ceil((lastClosedOpen() - need) / STEP) + 50);
+    let pass = 0;
+    while (pass < 12) {
+      const btc = store.get('BTCUSDT') || [];
+      if (btc.length && btc[0][0] <= need) break;
+      pass++; let dd = 0;
+      await pool(COINS, 4, async s => { try { if (!store.get(s)) await refresh(s); await deepen(s, true); } catch (e) {} dd++; post('btProgress', { stage: 'fetch', pass, done: dd, total: COINS.length }); });
+    }
+    buildBtc();
+    let n = 0;
+    for (const s of COINS) {
+      const r = replayCoin(s, from);
+      n++;
+      if (r) { r.recs = r.recs.filter(x => x.t >= from && x.t <= to); post('bt', r); }
+      post('btProgress', { stage: 'replay', done: n, total: COINS.length });
+      if (n % 4 === 0) await sleep(0);
+    }
+    post('btDone', { from, to });
+  } catch (e) { post('btDone', { from, to, err: e.message }); }
+  busy = false;
+}
+
 self.onmessage = async ev => {
   const m = ev.data;
   if (m.cmd === 'init') {
-    TF = m.tf || '1h'; STEP = TF_MS[TF] || 36e5; OFFSET = m.offset || 0; CFG = m.cfg; COINS = m.coins.slice();
+    TF = m.tf || '1h'; STEP = TF_MS[TF] || 36e5; OFFSET = m.offset || 0; CFG = m.cfg; COINS = m.coins.slice(); SKIP_REPLAY = !!m.skipReplay; PAPER_FROM = m.paperFrom || null;
     try {
       const info = await getJSON(`${API}/exchangeInfo?symbols=${encodeURIComponent(JSON.stringify(COINS))}`);
       const ok = [];
@@ -302,6 +336,10 @@ self.onmessage = async ev => {
     cycle('start');
   } else if (m.cmd === 'rescan') {
     cycle('candle close');
+  } else if (m.cmd === 'skipReplay') {
+    SKIP_REPLAY = !!m.on;
+  } else if (m.cmd === 'backtest') {
+    backtest(m.from, m.to);
   } else if (m.cmd === 'deepen') {
     deepenRequested++; if (!busy) cycle('deepen');
   } else if (m.cmd === 'candles') {

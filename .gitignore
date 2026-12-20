@@ -1,9 +1,11 @@
-.env
-.venv/
-data/
-bin/
-__pycache__/
+!docs/data/
 *.log
 *.pid
 .deriv_raw/
-!docs/data/
+.env
+.replay_raw/
+.venv/
+__pycache__/
+bin/
+data/
+out/

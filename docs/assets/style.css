@@ -320,3 +320,8 @@ body.light .tabs a.on{color:#1d4ed8}
 .pcard .pc-w{background:rgba(0,0,0,.18);border-radius:12px;padding:10px 12px;font-size:13.5px;margin:10px 0}
 .pcard .pc-b{background:#0b0f17;color:#F5B942;border:0;border-radius:12px;padding:11px 16px;font-weight:700;font-size:14px}
 .pcard .pc-b:disabled{opacity:.45}
+
+.bt-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center}
+.bt-row label{display:flex;align-items:center;gap:6px;font-weight:600;font-size:13px}
+.bt-row input[type=date]{background:rgba(255,255,255,.05);border:1px solid var(--line2);color:inherit;border-radius:10px;padding:8px 10px;font:inherit}
+.bt-out .kgrid{margin-top:6px}

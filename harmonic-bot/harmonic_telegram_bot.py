@@ -2065,7 +2065,7 @@ def monitor_once(state):
                     act = pre_step(tr, minutes, price, now_ms)
                     if act in ('c', 'b', 'expire'): cancel_pattern(tr, act)
                     elif act == 'near':
-                        mid = tg_send(tr_apex(tr), reply_to=tr['apex_msg'], dedupe=False)
+                        mid = tg_send(tr_apex(tr) + '\n' + time_line(now_ms), reply_to=tr['apex_msg'], dedupe=False)   # + when price came near
                         if mid: log(f'APEX near-entry: {tr["sym"]} {tr["tf"]} {tr["name"]} price {price}'); log_track('apex', tr, f'price {price}')
                         else: tr['state'] = 'armed'                  # retry next check
                     elif act == 'bolt2':

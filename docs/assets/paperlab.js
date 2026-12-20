@@ -1,5 +1,5 @@
 /* Paper trading + learning lab.
- * Both run on the bot's exact past decisions: the V26 engine is replayed hour by hour on real Binance
+ * Both run on the bot's exact past decisions: the V50 engine is replayed hour by hour on real Binance
  * candles (verified identical to a true sliding-window scan), and each signal's outcome is read from the
  * indicator's own trade lifecycle. History accumulates on this device (IndexedDB) visit after visit. */
 (function () {
@@ -28,8 +28,9 @@ function progress() {
 
 /* ======================= PAPER TRADING ======================= */
 let proot = null, cvEq = null;
-function book() {
-  const al = allReplay().filter(r => r.alert);
+const P0 = () => HS.PAPER_START || Date.parse('2026-12-01T00:00:00+03:00');
+function book(list) {                                   // list: backtest records; default = paper trading since 1/12/2026
+  const al = (list || allReplay().filter(r => r.t >= P0())).filter(r => r.alert);
   const trades = al.filter(r => r.entered).map(r => {
     const inv = r.both ? ALLOC : ALLOC / 2, g = r.result === 'open' ? liveGain(r) : realG(r), net = g - FEE;
     return Object.assign({}, r, { inv, g, net, pnl: inv * net / 100 });
@@ -60,18 +61,51 @@ function paperMount(el) {
     <section class="panel" style="margin-bottom:12px"><div class="ph"><span class="n">03</span><span class="t">PENDING ORDERS</span><span class="ar">أوامر بانتظار الدخول</span></div><div class="scroll" id="ppWait"></div></section>
     <section class="panel" style="margin-bottom:12px"><div class="ph"><span class="n">04</span><span class="t">CLOSED TRADES</span><span class="ar">صفقات مغلقة</span></div><div class="scroll" id="ppClosed"></div></section>
     <div class="simple" style="max-width:none"><div class="card"><h1>🤖 البوت الورقي 2 — إدارة صهيب</h1>
-      <div class="lead">نفس الإشارات، بإدارة مختلفة: بيع <b>50%</b> عند الهدف 1، و<b>25%</b> عند الهدف 3، و<b>25%</b> عند الهدف 5. الستوب الأصلي <b>بإغلاق شمعة</b> تحته؛ الستوب المتحرك <b>باللمس</b> (الهدف 1 و2 ← الدخول 1، الهدف 3 ← الهدف 1، الهدف 4 ← الهدف 2...). عند تفعيل الدخولين: الوصول للدخول 1 (Entry 1 Target) يرفع الستوب للدخول 2، والعودة له = ⚪ متعادلة. نفس الحساب: $1,000 و$100 لكل إشارة وعمولة 0.1%. هذه هي النتائج التي يرسلها بوت القناة.</div></div></div>
+      <div class="lead">نفس الإشارات، بإدارة مختلفة: بيع <b>50%</b> عند الهدف 1، و<b>25%</b> عند الهدف 3، و<b>25%</b> عند الهدف 5. الستوب الأصلي <b>بإغلاق شمعة</b> تحته؛ الستوب المتحرك <b>باللمس</b> (الهدف 1 و2 ← الدخول 1، الهدف 3 ← الهدف 1، الهدف 4 ← الهدف 2...). عند تفعيل الدخولين: الوصول للدخول 1 (Entry 1 Target) يرفع الستوب للدخول 2، والعودة له = ⚪ متعادلة. نفس الحساب: $1,000 و$100 لكل إشارة وعمولة 0.1%. (القناة صارت ترسل حركة السعر فقط بدون إدارة مال — هذا البوت ورقي على الموقع فقط.)</div></div></div>
     <div class="kgrid" id="pp2K"></div>
     <section class="panel" style="margin-bottom:12px"><div class="ph"><span class="n">05</span><span class="t">BOT 2 · TRADES</span><span class="ar">صفقات البوت 2</span></div><div class="scroll" id="pp2T"></div></section>
-    <div class="simple" style="max-width:none"><div class="card"><div class="eyebrow">🧱 عمق التاريخ</div>
-      <div class="note">الشموع تُحفظ على جهازك وتتراكم مع كل زيارة، فيكبر سجل التداول الورقي تلقائياً مع الوقت. يمكنك أيضاً جلب تاريخ أقدم الآن (حتى 60 يوماً من الإعادة).</div>
-      <button class="btn" id="deep" style="margin-top:10px">⏬ جلب تاريخ أقدم (+41 يوماً)</button></div></div>
+    <div class="simple" style="max-width:none"><div class="card bt-card"><h1>🔬 باك تست — اختبار فترة سابقة</h1>
+      <div class="note">التداول الورقي فوق يبدأ ثابتاً من <b>${fmtD(P0())}</b> ولا يتغيّر. لرؤية أي فترة أخرى اختر التاريخ هنا — يُحسب على هذا الجهاز فقط عند الضغط، ولا يغيّر شيئاً فوق.</div>
+      <div class="bt-row"><label>باك تست من <input type="date" id="btFrom"></label><label>إلى <input type="date" id="btTo"></label></div>
+      <div class="bt-row">${[7, 30, 60, 90].map(d => `<button class="btn" data-btd="${d}">منذ ${d} يوم</button>`).join('')}</div>
+      <button class="app primary" id="btRun" style="width:100%;justify-content:center;margin-top:10px">▶️ شغّل الباك تست</button>
+      <div id="btOut" class="bt-out"></div></div></div>
     <div id="lrnBox"></div>
   </div>`;
   cvEq = $('#cvEq');
   if (HS.renderLearn) HS.renderLearn($('#lrnBox'));
-  $('#deep').onclick = () => { HS.deepen(); $('#deep').disabled = true; $('#deep').textContent = 'جارٍ الجلب…'; };
+  const iso = ms => new Date(ms + 3 * 36e5).toISOString().slice(0, 10);
+  $('#btTo').value = iso(Date.now()); $('#btFrom').value = iso(Date.now() - 30 * 864e5);
+  el.querySelectorAll('[data-btd]').forEach(b => b.onclick = () => { $('#btFrom').value = iso(Date.now() - b.dataset.btd * 864e5); $('#btTo').value = iso(Date.now()); });
+  $('#btRun').onclick = () => {
+    const from = Date.parse($('#btFrom').value + 'T00:00:00+03:00'), to = Date.parse($('#btTo').value + 'T23:59:59+03:00');
+    if (!(from < to)) { $('#btOut').innerHTML = '<div class="note">اختر تاريخ بداية قبل تاريخ النهاية.</div>'; return; }
+    HS.runBacktest(from, Math.min(to, Date.now())); btRender();
+  };
+  HS.onBt = btRender; btRender();
   paperSlow(true);
+}
+function btRender() {
+  const el = $('#btOut'); if (!el) return; const bt = S.bt;
+  if (!bt || (!bt.running && !bt.done)) { el.innerHTML = ''; return; }
+  if (bt.running) {
+    const p = bt.prog;
+    el.innerHTML = `<div class="note">⏳ ${p ? (p.stage === 'fetch' ? `جلب الشموع القديمة… <span class="num">${p.done}/${p.total}</span>` : `تشغيل البوت على الفترة… <span class="num">${p.done}/${p.total}</span>`) : 'جارٍ البدء…'}</div>`;
+    return;
+  }
+  if (bt.done.err) { el.innerHTML = `<div class="note">تعذّر الباك تست: ${esc(bt.done.err)}</div>`; return; }
+  const recs = []; for (const v of bt.recs.values()) for (const r of v.recs) if (r.dir === 'Bullish') recs.push(r);
+  const B = book(recs.sort((a, b) => a.t - b.t)), days = Math.max(1, (bt.to - bt.from) / 864e5);
+  const t2 = B.al.filter(r => r.m2), c2 = t2.filter(r => r.m2.cls !== 'open'), usd2 = c2.reduce((a, r) => a + r.m2.usd, 0);
+  const n2 = k => c2.filter(r => r.m2.cls === k).length;
+  const $u = v => `<bdi dir="ltr" class="${v >= 0 ? 'up' : 'dn'}">${v >= 0 ? '+' : '-'}$${Math.abs(v).toFixed(2)}</bdi>`;
+  el.innerHTML = `<div class="eyebrow" style="margin:12px 0 6px">نتيجة الباك تست: من <span class="num">${fmtD(bt.from)}</span> إلى <span class="num">${fmtD(bt.to)}</span> (<span class="num">${days.toFixed(0)}</span> يوم) · رأس مال ثابت $1,000 · $100 لكل إشارة</div>
+    <div class="kgrid">${kpi('الإشارات', B.al.length, `${B.trades.length} دخلت · ${B.cancelled.length} ألغيت`)}
+    ${kpi('البوت 1 — مغلق', $u(B.realized), `${B.closed.length} صفقة · مفتوح ${$u(B.unreal)}`)}
+    ${kpi('البوت 1 — بالشهر', $u(B.realized / days * 30), `نسبة الهدف 1: ${B.resolved ? (100 * B.wins / B.resolved).toFixed(0) + '%' : '—'}`)}
+    ${kpi('البوت 2 — مغلق', $u(usd2), `🟢${n2('win')} 🔴${n2('loss')} ⚪${n2('even')}`)}
+    ${kpi('البوت 2 — بالشهر', $u(usd2 / days * 30), 'إدارة صهيب')}</div>
+    <div class="note">الباك تست للبوتين 1 و2 فقط (البوت 3 يتعلّم تراكمياً ولا يُعاد على فترة مختارة).</div>`;
 }
 function tbl(head, rows) { return `<table class="tbl"><thead><tr>${head.map(h => `<th class="${h[1] || ''}">${h[0]}</th>`).join('')}</tr></thead><tbody>${rows.join('') || `<tr><td colspan="${head.length}" class="mut" style="padding:16px">—</td></tr>`}</tbody></table>`; }
 let lastPaper = 0;
@@ -79,7 +113,7 @@ function paperSlow(force) {
   if (!proot || !$('#ppK')) return;
   if (!force && Date.now() - lastPaper < 2000) return; lastPaper = Date.now();
   const w = windowInfo(), B = book();
-  $('#ppLine').innerHTML = progress() || (S.replay.size ? `الفترة: <span class="num">${fmtD(w.from)} ${fmtT(w.from)}</span> ← <span class="num">${fmtD(w.to)} ${fmtT(w.to)}</span> · <span class="num">${w.bars}</span> ساعة · <span class="num">${w.coins}</span> عملة` : 'جارٍ التحميل…');
+  $('#ppLine').innerHTML = S.replay.size ? `التداول الورقي بدأ <span class="num">${fmtD(P0())}</span> ← حتى <span class="num">${fmtD(w.to)} ${fmtT(w.to)}</span> · <span class="num">${w.coins}</span> عملة${S.paperAt ? ` · محدّث تلقائياً كل ساعة (آخر تحديث قبل <span class="num">${Math.round((Date.now() - S.paperAt) / 6e4)}</span> دقيقة)` : ''}` : (progress() || 'جارٍ التحميل…');
   const net = B.equity - START, wr = B.resolved ? 100 * B.wins / B.resolved : null;
   const avg = B.closed.length ? B.closed.reduce((a, t) => a + t.net, 0) / B.closed.length : null;
   $('#ppK').innerHTML = kpi('BALANCE', `$${B.balance.toFixed(2)}`, 'realized') + kpi('EQUITY', `$${B.equity.toFixed(2)}`, 'with open positions (live)') +
@@ -148,10 +182,10 @@ function renderCards(B, w) {
   const el = $('#pcards'); if (!el) return;
   const b1 = B.closed.map(t => ({ a: t.entry_t || t.t, x: t.exit_t, usd: t.pnl })).concat(B.open.map(t => ({ a: t.entry_t || t.t, usd: t.pnl, open: true })));
   const b2 = B.al.filter(r => r.m2).map(r => ({ a: r.entry_t || r.t, x: r.m2.cls === 'open' ? null : r.m2.exit_t, usd: r.m2.usd, open: r.m2.cls === 'open' }));
-  let html = isoCard('b1', 'البوت 1 (إدارة محمد)', 'كل إشارة $100 (نصفها E1 ونصفها E2) · الصفقة كاملة مفتوحة مع ستوب متحرك', b1, w.from) +
-    isoCard('b2', 'البوت 2 (إدارة صهيب)', 'بيع 50% عند الهدف 1 · 25% عند الهدف 3 · 25% عند الهدف 5', b2, w.from);
+  let html = isoCard('b1', 'البوت 1 (إدارة محمد)', 'كل إشارة $100 (نصفها E1 ونصفها E2) · الصفقة كاملة مفتوحة مع ستوب متحرك', b1, P0()) +
+    isoCard('b2', 'البوت 2 (إدارة صهيب)', 'بيع 50% عند الهدف 1 · 25% عند الهدف 3 · 25% عند الهدف 5', b2, P0());
   const L = S.learn;
-  if (L && L.ok && L.trades && HS.TF === '1h') html += isoCard('b3', 'البوت 3 (المتعلّم)', 'مخاطرة 1% بالصفقة · 5 مقاعد · قرار المجلس', (L.ledger || L.trades).map(t => ({ a: t.t, x: t.open ? null : t.x, usd: t.usd, open: t.open })), L.from || null);
+  if (L && L.ok && L.trades && HS.TF === '1h') html += isoCard('b3', 'البوت 3 (المتعلّم)', 'مخاطرة 1% بالصفقة · 5 مقاعد · قرار المجلس', (L.ledger || L.trades).filter(t => t.t >= P0()).map(t => ({ a: t.t, x: t.open ? null : t.x, usd: t.usd, open: t.open })), P0());
   el.innerHTML = html;
   el.querySelectorAll('[data-wd]').forEach(b => b.onclick = () => {
     const v = +b.dataset.v; if (!(v > 0)) return;
@@ -333,6 +367,9 @@ function labSlow(force) {
   if (!lroot || !$('#lbBody')) return;
   const w = windowInfo();
   $('#lbLine').innerHTML = progress() || (S.replay.size ? `البيانات: <span class="num">${fmtD(w.from)}</span> ← <span class="num">${fmtD(w.to)}</span> · <span class="num">${w.bars}</span> ساعة × <span class="num">${w.coins}</span> عملة` : 'جارٍ التحميل…');
+  if (S.paperAt && !S.labLoaded) {
+    if (!S.labLoading && HS.loadLab) HS.loadLab().then(() => { labCache = null; labSlow(true); });
+    $('#lbBody').innerHTML = `<div class="simple" style="max-width:none"><div class="card empty">جارٍ تحميل بيانات المختبر…</div></div>`; return; }
   if (!S.replayAt) { $('#lbBody').innerHTML = `<div class="simple" style="max-width:none"><div class="card empty">جارٍ إعادة تشغيل البوت على التاريخ لجمع النتائج… ${progress()}</div></div>`; return; }
   if (!force && labCache && labAt === S.replayAt) return;
   labAt = S.replayAt; const L = labCache = HS._lab = computeLab(); const reviews = addReview(L);
