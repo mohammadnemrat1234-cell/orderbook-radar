@@ -367,3 +367,5 @@ body.light .tabs a.on{color:#1d4ed8}
 .sp-note{font-family:var(--ar);font-size:12px;color:var(--muted);margin-top:12px;line-height:1.7}
 body.light .sp-book,body.light .sp-wallet{background:#fff}
 @media (max-width:760px){.tabs{grid-template-columns:repeat(6,1fr)}.tabs a{font-size:10px}}
+#langBtn{font:800 15px var(--ar)}
+html[lang=ar] body *{letter-spacing:0!important}
