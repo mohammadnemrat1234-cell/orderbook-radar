@@ -70,7 +70,7 @@ function paperMount(el) {
       <div class="bt-row">${[7, 30, 60, 90].map(d => `<button class="btn" data-btd="${d}">منذ ${d} يوم</button>`).join('')}</div>
       <div class="bt-row"><label>أقل قوة للإشارة <select id="btStr">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(x => `<option value="${x}"${x === (+HS.BOT.min_strength || 0) ? ' selected' : ''}>${x} / 8</option>`).join('')}</select></label>
       <span class="mut" style="font-size:12px">تقدر تغيّرها بعد ما يخلص الباك تست وتشوف الفرق فوراً</span></div>
-      <button class="app primary" id="btRun" style="width:100%;justify-content:center;margin-top:10px">▶️ شغّل الباك تست</button>
+      <button class="app primary" id="btRun" style="width:100%;justify-content:center;margin-top:10px">▶️ شغّل الباك تست وانظر كم أصبحت المحفظة</button>
       <div id="btOut" class="bt-out"></div></div></div>
     <div id="lrnBox"></div>
   </div>`;
