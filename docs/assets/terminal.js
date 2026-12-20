@@ -6,7 +6,7 @@
 (function () {
 'use strict';
 const { S, $, esc, fp, pc, big, base, fmtT } = HS;
-const STAGES = [['SCAN', 'فحص'], ['PATTERNS', 'نماذج'], ['STRENGTH ≥4', 'القوة'], ['STOP 1–4%', 'الستوب'], ['R:R ≥1.5', 'العائد'], ['SIGNALS', 'إشارات']];
+const STAGES = [['SCAN', 'فحص'], ['PATTERNS', 'نماذج'], ['STRENGTH', 'القوة'], ['STOP', 'الستوب'], ['R:R', 'العائد'], ['SIGNALS', 'إشارات']];
 let root, cvPipe, cvConst, cvChart, cvSpark, parts = [], ringHit = new Array(6).fill(0), lastSpawn = 0, nodes = null, chartRows = null, chartSym = null, lastChartDraw = 0, lastBook = 0;
 
 function panel(cls, n, title, ar, body, right) {
@@ -190,7 +190,7 @@ function drawChartPanel(t) {
   HS.drawChart(cvChart, { sym, minBars: 100, candles: chartSym === sym && chartRows ? chartRows : [], live: k ? { t: k.t, o: k.o, h: k.h, l: k.l, c: k.c } : null,
     levels: rec ? HS.levelsFrom(rec) : null, best: rec ? rec.best_tp || 0 : 0, price: S.px[sym] });
   const info = $('#focusInfo');
-  if (info) info.textContent = rec ? `${base(sym)} · ${rec.name} · strength ${rec.strength}/8 · ${rec.qualified ? 'QUALIFIED' : 'not qualified: ' + ({ strength: 'strength < 4', sl: 'stop outside 1–4%', rrr: 'R:R < 1.5', overlap: 'weaker duplicate' }[rec.reason] || rec.reason)}` : `${base(sym)} · no live pattern right now`;
+  if (info) info.textContent = rec ? `${base(sym)} · ${rec.name} · strength ${rec.strength}/8 · ${rec.qualified ? 'QUALIFIED' : 'not qualified: ' + ({ strength: `strength < ${HS.BOT.min_strength}`, sl: `stop outside ${HS.BOT.min_stop_loss}–${HS.BOT.max_stop_loss}%`, rrr: `R:R < ${HS.rrNum()}`, overlap: 'same pattern type overlaps a stronger one' }[rec.reason] || rec.reason)}` : `${base(sym)} · no live pattern right now`;
   const ph = cvChart.closest('.panel').querySelector('.ph .t'); if (ph) ph.textContent = `FOCUS · ${sym} · ${HS.TF.toUpperCase()}`;
 }
 
@@ -227,7 +227,7 @@ function slow() {
   $('#kpis').innerHTML = [
     ['SCANNED', `${scanning ? S.prog.done : P.coins || S.scans.size}/${total}`, scanning ? (S.phase === 'fetch' ? 'syncing candles' : 'V26 engine running') : S.lastScanAt ? 'last scan ' + fmtT(S.lastScanAt) : 'starting…'],
     ['PATTERNS', P.found, 'live harmonic patterns'],
-    ['QUALIFIED', `<span class="gold">${P.signals}</span>`, fresh ? `${fresh} new this hour` : 'strength ≥4 · stop 1–4% · R:R ≥1.5'],
+    ['QUALIFIED', `<span class="gold">${P.signals}</span>`, fresh ? `${fresh} new this hour` : HS.rulesEn()],
     ['APEX ZONE', apex, `within ${HS.SET.apex_near_pct}% of entry 1`],
     ['BTC 24H', `<span class="${btc >= 0 ? 'up' : 'dn'}">${pc(btc)}</span>`, fp(S.px.BTCUSDT, 'BTCUSDT')],
     ['BREADTH', `<span class="up">${ups}</span><span class="dim">/</span><span class="dn">${dns}</span>`, 'pairs up / down 24h'],
@@ -245,7 +245,7 @@ function slow() {
     const st = HS.liveState(r), d = HS.dist(r);
     return `<div class="brow ${r.sym === S.focus ? 'on' : ''}" data-s="${r.sym}" data-k="${r.e1}"><div><div class="sym">${base(r.sym)}<span class="sdots">${'<i class="on"></i>'.repeat(r.strength)}${'<i></i>'.repeat(6 - r.strength)}</span></div><div class="sub">${esc(r.name)} · E1 ${fp(r.e1, r.sym)}</div></div>
       <div class="dist ${d != null && d <= 1 ? 'gold' : ''}">${d != null ? pc(d) : '—'}</div><span class="st ${st.k}">${st.t}</span></div>`;
-  }).join('') : `<div class="empty">${S.scans.size < S.coins.length ? 'scanning the market…<br><span class="dim">signals appear here the moment the engine qualifies them</span>' : 'No pattern passes all filters right now.<br><span class="dim">' + P.found + ' patterns found · filters: strength ≥4 · stop 1–4% · R:R ≥1.5</span>'}</div>`;
+  }).join('') : `<div class="empty">${S.scans.size < S.coins.length ? 'scanning the market…<br><span class="dim">signals appear here the moment the engine qualifies them</span>' : 'No pattern passes all filters right now.<br><span class="dim">' + P.found + ' patterns found · filters: ' + HS.rulesEn() + '</span>'}</div>`;
   for (const el of root.querySelectorAll('.brow')) el.onclick = () => { const r = rows.find(x => x.sym === el.dataset.s && String(x.e1) === el.dataset.k); HS.setFocus(el.dataset.s, r); scrollChart(); };
   // log
   $('#log').innerHTML = S.logs.slice(0, 26).map(l => `<div class="ln"><span class="tm">${fmtT(l.t, HS.tz.jo, { second: '2-digit' })}</span> <span class="tag t-${l.tag}">${{ scan: 'SCAN', pass: 'PASS', rej: 'REJECT', ws: 'STREAM', sys: 'SYS', err: 'ERROR' }[l.tag] || l.tag}</span> ${esc(l.text)}</div>`).join('');

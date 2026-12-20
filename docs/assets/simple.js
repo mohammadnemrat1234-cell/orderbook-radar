@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 const { S, $, esc, fp, pc, base, fmtT, fmtD, tz, TF, TF_MS, Q, CHANNEL } = HS;
-const AR_REASON = { strength: r => `القوة ${r.strength}/8 — المطلوب ${HS.BOT.min_strength} فأكثر`, sl: r => `الستوب ${slPct(r).toFixed(2)}% — المطلوب بين ${HS.BOT.min_stop_loss}% و${HS.BOT.max_stop_loss}%`, rrr: r => `العائد/المخاطرة ${rr(r).toFixed(2)} — المطلوب ${HS.rrNum()} فأكثر`, overlap: () => 'نموذج مكرر على نفس النقطة X وأضعف تطابقاً' };
+const AR_REASON = { strength: r => `القوة ${r.strength}/8 — المطلوب ${HS.BOT.min_strength} فأكثر`, sl: r => `الستوب ${slPct(r).toFixed(2)}% — المطلوب بين ${HS.BOT.min_stop_loss}% و${HS.BOT.max_stop_loss}%`, rrr: r => `العائد/المخاطرة ${rr(r).toFixed(2)} — المطلوب ${HS.rrNum()} فأكثر`, overlap: () => 'يتداخل مع نموذج أقوى من نفس النوع (لا تكرار لنفس النموذج)' };
 const slPct = r => { const a = (r.e1 + r.e2) / 2; return 100 * (a - r.sl) / a; };
 const rr = r => { const a = (r.e1 + r.e2) / 2; return (r.targets[0] - a) / (a - r.sl); };
 const dots = n => `<span class="sdots" style="margin:0">${'<i class="on"></i>'.repeat(n)}${'<i></i>'.repeat(Math.max(0, 8 - n))}</span>`;

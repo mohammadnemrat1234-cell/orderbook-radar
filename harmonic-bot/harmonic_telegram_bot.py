@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Harmonic Trading Strategy Indicator [Suhaib AlMashhadani] — Python V47, bullish and bearish, visual only.
+"""Harmonic Trading Strategy Indicator [Suhaib AlMashhadani] — Python V50, bullish and bearish, visual only.
 
-Native Python port of the V47 JavaScript (local tests; platform parity unverified), not an exchange execution bot.
+Native Python port of the V50 JavaScript (local tests; platform parity unverified), not an exchange execution bot.
 Python 3.10+; standard library for scanning; optional matplotlib for charts.
 Input: one chronological OHLCV CSV (timestamp,open,high,low,close,volume),
 all on one timeframe. By default all candles are closed. Use --last-open if
 last candle is still forming. Supply --tick-size to match the exchange tick.
 Examples:
-    python HTSI_Python_V47.py candles.csv --tick-size 0.0001
-    python HTSI_Python_V47.py candles.csv --chart chart.png
-    python HTSI_Python_V47.py --self-test
+    python HTSI_Python_V50.py candles.csv --tick-size 0.0001
+    python HTSI_Python_V50.py candles.csv --chart chart.png
+    python HTSI_Python_V50.py --self-test
 As a module: scan(candles, Settings(...)) returns active patterns and OBs.
 No alerts, orders, network access, multi-timeframe search, or ideal-bar filter.
 """
@@ -52,8 +52,8 @@ class Candle:
 
 @dataclass
 class Settings:
-    calculated_bars: int = 800
-    lookback: int = 400
+    calculated_bars: int = 400
+    lookback: int = 140
     major: int = 8
     minor: int = 2
     max_a: int = 16
@@ -70,6 +70,7 @@ class Settings:
     visible: tuple[str,...] = NAMES
     overlap_mode: str = 'Show All Patterns'
     lightning_bolt_prz: str = 'Both'
+    crab_entry: str = '1.618'
     patterns_type: str = 'Bullish Patterns'
     minimum_rrr: str = 'All Ratios'
     min_stop_loss: float = 0.
@@ -84,7 +85,7 @@ class Settings:
     stop_loss: str = 'Show'
     pattern_label: str = 'Show'
     min_strength: int = 0
-    prospective_threshold: float = 1.
+    prospective_threshold: float = .618
     statuses: tuple[str,...] = ("Prospective","Active (Entry Valid)","Active (Targets Hit)")
     show_ratios: bool = True
     show_ob: bool = False
@@ -110,6 +111,7 @@ class Settings:
         if self.overlap_mode not in ('Show All Patterns',"Don't Repeat Same Pattern",'One Pattern Only','Two Patterns','Three Patterns','Four Patterns'): raise ValueError('Invalid overlap mode')
         if self.patterns_type not in ('Bullish Patterns','Bearish Patterns','Both'): raise ValueError('Invalid direction')
         if self.lightning_bolt_prz not in ('PRZ Only','PRZ 2 Only','Both'): raise ValueError('Invalid Bolt PRZ mode')
+        if self.crab_entry not in ('1.618','1.902'): raise ValueError('Invalid Crab entry')
         if self.minimum_rrr not in ('All Ratios','1:1','1.5:1','2:1','2.5:1','3:1'): raise ValueError('Invalid minimum RRR')
         for name, default in (('min_stop_loss',0.),('max_stop_loss',30.)):
             try: v=float(getattr(self,name))
@@ -118,7 +120,7 @@ class Settings:
         if self.min_stop_loss>self.max_stop_loss: self.min_stop_loss,self.max_stop_loss=self.max_stop_loss,self.min_stop_loss
         if self.stop_loss not in ('Show','Hide') or self.pattern_label not in ('Show','Hide'): raise ValueError('Invalid drawing visibility')
         if self.min_strength not in range(0,9): raise ValueError('min_strength must be 0..8')
-        if self.stop_loss_method not in ('Classic','Below OBs','Adaptive ATR'): raise ValueError('Invalid stop method')
+        if self.stop_loss_method not in ('Classic','Below OBs','Adaptive ATR','Fibonacci','E2 as SL'): raise ValueError('Invalid stop method')
         if self.stop_loss_type not in ('Candle Close','Touch') or self.trailing_type not in ('2-Target Trailing','1-Target Trailing'): raise ValueError('Invalid trade management mode')
         if self.potential_reversal_zone not in ('Show','Show Entry 1 Only','Show Entry 2 Only','Hide') or any(v not in ('Show','Hide') for v in (self.harmonic_patterns,self.targets_visibility)): raise ValueError('Invalid harmonic visibility')
         if self.prospective_threshold not in (.382,.5,.618,.886,1.,1.13): raise ValueError('Invalid prospective threshold')
@@ -221,6 +223,7 @@ class Pattern:
     formed_bar: Optional[int] = None
     bearish: bool = False
     prz_freeze_bar: Optional[int] = None
+    single: bool = False
     @property
     def name(self): return NAMES[self.kind]
     @property
@@ -329,11 +332,11 @@ FIT_REFS=(
  ((.382,.5,.618),(2.618,3.14,3.618),(1.272,1.618),None,.5),
  ((.886,),(2.24,2.618,3.14,3.618),(1,1.272),None,1),
 )
-def zone_eligible(e1,e2,sl,tp1,cfg):
+def zone_eligible(e1,e2,sl,tp1,cfg,single=False):
     # Prices are in bullish coordinates, mirrored for bearish. Planned equal quantities.
     if not all(v is not None and math.isfinite(v) for v in (e1,e2,sl,tp1)): return False
-    avg=(e1+e2)/2; base=abs(avg); risk=avg-sl; reward=tp1-avg
-    if not (base>0 and e1>e2 and sl<e2 and tp1>e1 and risk>0 and reward>0): return False
+    avg=e1 if single else (e1+e2)/2; base=abs(avg); risk=avg-sl; reward=tp1-avg
+    if not (base>0 and e1>=e2 and sl<=e2 and tp1>e1 and risk>0 and reward>0): return False
     pct=100*risk/base
     tol=math.ulp(1.)*32*max(map(abs,(e1,e2,sl,tp1)))
     pct_tol=100*tol/base
@@ -341,11 +344,11 @@ def zone_eligible(e1,e2,sl,tp1,cfg):
     r=0 if cfg.minimum_rrr=='All Ratios' else float(cfg.minimum_rrr.split(':')[0])
     return r==0 or reward+tol*max(1,r)>=r*risk
 def display_zones(p,cfg):
-    main=zone_eligible(p.e1,p.e2,p.sl,p.targets[0] if p.targets else None,cfg)
+    main=zone_eligible(p.e1,p.e2,p.sl,p.targets[0] if p.targets else None,cfg,p.single)
     if p.kind!=7: return main,False
     primary=cfg.lightning_bolt_prz!='PRZ 2 Only'; early=cfg.lightning_bolt_prz!='PRZ Only'
     if p.chosen: return main and (early if p.chosen==2 else primary),False
-    return main and primary, early and zone_eligible(p.early1,p.early2,p.early_sl,p.primary1,cfg)
+    return main and primary, early and zone_eligible(p.early1,p.early2,p.early_sl,p.primary1,cfg,p.single)
 def display_pattern(p,cfg):
     from dataclasses import replace
     main,alt=display_zones(p,cfg)
@@ -408,16 +411,20 @@ def stop_price(e1,e2,support_low=None,settings=None,kind=1,origin=None,span=None
     def up(v): return math.ceil(v/cfg.tick_size-math.ulp(1.)*8*max(1,abs(v/cfg.tick_size)))*cfg.tick_size if cfg.tick_size else v
     if cfg.stop_loss_method=='Adaptive ATR': return down(e2-.5*atr) if atr is not None and atr>0 else math.nan
     if kind in (5,6): return cfg.price(origin-2*span)
+    if cfg.stop_loss_method=='E2 as SL': return e2
+    if cfg.stop_loss_method=='Fibonacci':
+        ratio=next((v for v in BOLT_FIB if v>r2+1e-10),None)
+        return origin-ratio*span if ratio is not None and origin is not None and span is not None else math.nan
     w=e1-e2; pct=round(100*w/abs(e2),10); floor=e2-.01*abs(e2)
-    base=cfg.price(min(e2-w*(.5 if pct<=4 else .4 if pct<10 else .333),floor))
-    if base>floor: base=down(floor)
+    base=cfg.price(e2-w) if pct<=1 else cfg.price(min(e2-w*(.5 if pct<=4 else .4 if pct<10 else .333),floor))
+    if pct>1 and base>floor: base=down(floor)
     if cfg.stop_loss_method!='Below OBs' or support_low is None or support_low>=base or origin is None: return base
     if kind==7:
         j=next((i for i,r in enumerate(BOLT_FIB) if abs(r-r2)<1e-10),-1)
         ratio=BOLT_FIB[j+1] if 0<=j<len(BOLT_FIB)-1 else None
     elif kind==1 or kind in (0,4) and r2==1: ratio=1.13
     elif kind==2 or kind in (0,4) and r2==1.272: ratio=1.414
-    elif kind==3: ratio=1.5
+    elif kind==3: ratio=1.618
     else: ratio=None
     if ratio is None: return base
     cap=origin-ratio*span
@@ -717,23 +724,23 @@ class Engine:
         if not was_hit or not p.strength_window_ended: self.update_trend(p,i,was_hit)
         update_macd(p,c,self.mac[i],self.mac_opposite[i])
         if not was_hit:
-            p.fvg_zone=self.matching_gap(p.e1,p.e2,self.previous_gaps if p.hit else self.gaps)
+            p.fvg_zone=self.matching_gap(p.primary1 if p.kind in (5,6) else p.e1,p.e2,self.previous_gaps if p.hit else self.gaps)
             p.early_fvg_zone=self.matching_gap(p.early1,p.early2,self.gaps) if not p.hit and p.early1 is not None else None
-        p.support=self.support(p.e1,p.e2)
+        p.support=self.support(p.primary1 if p.kind in (5,6) else p.e1,p.e2)
         if p.hit:
             later=was_hit and i>p.di; prev=p.best_tp
             prior_recovery=p.recovery; prior_second=p.second
             trail=p.trail(self.cfg) if prev else None
             if original_stop_hit(p,c,self.cfg):
-                p.second=True
+                p.second=not p.single
                 p.finish(i,f'SL hit ({percent(p.gain(p.sl if self.cfg.stop_loss_type=="Touch" else c.close))})')
             elif later and trail is not None and c.low<=trail:
                 p.finish_tp(i)
             elif later and self.cfg.entry1_as_target and prior_recovery and prev==0 and c.low<=p.e2:
                 p.finish(i,'Closed after entry 1 target (0%)')
             else:
-                if c.low<=p.e2: p.second=True
-                if p.e2<=c.low<=p.e1 and (p.dl is None or c.low<=p.dl):
+                if not p.single and c.low<=p.e2: p.second=True
+                if p.e2<=c.low<=(p.primary1 if p.kind in (5,6) else p.e1) and (p.dl is None or c.low<=p.dl):
                     p.dl=c.low
                     p.xd=p.kind!=7 and divergence(p.x,p.rx,c.low,self.rsi[i])
                     p.bd=divergence(p.b,p.rb,c.low,self.rsi[i])
@@ -763,7 +770,7 @@ class Engine:
         if not (e1>e2 and self.positive(e1) and self.positive(e2) and e1<s.b): return
         ob=self.support(e1,e2); sl=stop_price(e1,e2,self.stop_support(e1,e2),self.cfg,kind,origin,span,r2,self.atr[i-1] if self.atr and i else None)
         gate=s.a-1.272*(s.a-x) if kind in (5,6) else s.c-self.cfg.prospective_threshold*(s.c-s.b)
-        if not (self.positive(sl) and sl<e2): return
+        if not (self.positive(sl) and sl<=e2): return
         # One valid candidate per type/B/C swing, highest A wins; ties use
         # earliest X then earliest A. Do not replace previously tracked trades.
         pool=self.extra_x if alternative else self.active
@@ -776,6 +783,9 @@ class Engine:
         p.primary1,p.primary2=e1,e2
         p.xb=kind!=7 and xi is not None and divergence(x,rx,s.b,s.rb)
         p.fib_accurate=fibonacci_accurate(p)
+        p.single=kind not in (5,6) and self.cfg.stop_loss_method=='E2 as SL'
+        if kind in (5,6) and self.cfg.crab_entry=='1.902':
+            p.single=True; p.targets=(e1,)+p.targets[:6]; p.e1=e2
         if kind==7:
             span_t=s.ci-s.ai
             p.fixed_d=s.bi+span_t; p.time_end=s.bi+math.floor(1.382*span_t+.5)+4
@@ -783,7 +793,7 @@ class Engine:
             if alt1>alt2 and self.positive(alt1) and self.positive(alt2) and alt1<e1:
                 ob2=self.support(alt1,alt2)
                 sl2=stop_price(alt1,alt2,self.stop_support(alt1,alt2),self.cfg,7,s.c,s.a-s.b,1.618,self.atr[i-1] if self.atr and i else None)
-                if self.positive(sl2) and sl2<alt2: p.early1,p.early2,p.early_sl=alt1,alt2,sl2
+                if self.positive(sl2) and sl2<=alt2: p.early1,p.early2,p.early_sl=alt1,alt2,sl2
         if self.h[i]<p.c and self.update(p,i):
             if duplicate is not None: pool.remove(duplicate)
             pool.append(p)
@@ -879,7 +889,6 @@ class Engine:
                 if not p.closed: extra_live+=1
                 if p.closed or extra_live<=self.cfg.max_active: extra_keep.append(p)
             self.extra_x=list(reversed(extra_keep))
-        # extra-X patterns never duplicate an ordinary kind/X/B/C (same merge as the canonical JS)
         have={(p.kind,p.xi,p.bi,p.ci) for p in self.active if p.kind!=7}; merged=list(self.active)
         for p in self.extra_x:
             k=(p.kind,p.xi,p.bi,p.ci)
@@ -929,8 +938,9 @@ def render_chart(result,path,bars=180):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
-    from matplotlib.patches import Rectangle, Polygon
-    from matplotlib.offsetbox import TextArea, HPacker, VPacker, AnnotationBbox
+    from matplotlib.patches import Rectangle, Polygon, FancyBboxPatch
+    from matplotlib.lines import Line2D
+    from matplotlib.offsetbox import TextArea, HPacker, VPacker, AnnotationBbox, DrawingArea
     cfg=result.settings; candles=result.candles; last=len(candles)-1
     if last<0: raise ValueError('No candles to plot')
     shown=result.displayed
@@ -974,7 +984,7 @@ def render_chart(result,path,bars=180):
         col=cfg.bolt_color if p.kind==7 else cfg.harmonic_color
         d,left,right,ts,te=display_bounds(original,cfg,last)
         early=p.kind==7 and p.chosen==2
-        dp=p.primary1 if p.kind==7 else p.e1
+        dp=p.primary1 if p.kind in (5,6,7) else p.e1
         if cfg.harmonic_patterns=='Show':
             if p.xi is not None:
                 ax.add_patch(Polygon([(p.xi,real(p.x)),(p.ai,real(p.a)),(p.bi,real(p.b))],facecolor=col,edgecolor='none',alpha=cfg.pattern_opacity,zorder=2))
@@ -996,23 +1006,23 @@ def render_chart(result,path,bars=180):
         def zone(l,r,e1,e2,sl,is_early,secondary=False):
             if cfg.potential_reversal_zone=='Show':
                 ax.add_patch(Rectangle((l,min(real(e1),real(e2))),r-l,e1-e2,facecolor=pc,alpha=cfg.prz_opacity,zorder=2))
-                text((l+r)/2,(e1+e2)/2,'PRZ 2' if is_early else 'PRZ',pc,ha='center',va='center')
+                text((l+r)/2,(e1+(sl if p.kind in (5,6) and p.single else e2))/2,'PRZ 2' if is_early else 'PRZ',pc,ha='center',va='center')
             for price,s,color in ((e1,'E1',pc),(e2,'E2',pc),(sl,'SL',sc)):
-                if (s=='SL' and cfg.stop_loss=='Hide') or (s=='E1' and cfg.potential_reversal_zone not in ('Show','Show Entry 1 Only')) or (s=='E2' and cfg.potential_reversal_zone not in ('Show','Show Entry 2 Only')): continue
+                if (p.single and s=='E2') or (s=='SL' and cfg.stop_loss=='Hide') or (s=='E1' and cfg.potential_reversal_zone not in ('Show','Show Entry 1 Only')) or (s=='E2' and cfg.potential_reversal_zone not in ('Show','Show Entry 2 Only')): continue
                 left_labels=secondary
-                line(l,price,r,price,color); text(l-.5 if left_labels else r+.5,price,f'{s} ({fmt(price)})'+((' ('+percent(((-1 if bearish else 1)*100*(price-(e2 if s=='E1' else e1 if s=='E2' or not p.second else (e1+e2)/2))/abs(e2 if s=='E1' else e1 if s=='E2' or not p.second else (e1+e2)/2)))+')') if cfg.percentages and not (s=='E1' and not p.second or s=='E2' and p.second) else ''),color,va='center',ha='right' if left_labels else 'left')
+                line(l,price,r,price,color); text(l-.5 if left_labels else r+.5,price,f'{s} ({fmt(price)})'+((' ('+percent(((-1 if bearish else 1)*100*(price-(e2 if s=='E1' else e1 if s=='E2' or not p.second else (e1+e2)/2))/abs(e2 if s=='E1' else e1 if s=='E2' or not p.second else (e1+e2)/2)))+')') if cfg.percentages and not (s=='E1' and (p.single or not p.second) or s=='E2' and p.second) else ''),color,va='center',ha='right' if left_labels else 'left')
         if main: zone(left,right,p.e1,p.e2,p.sl,early)
         if alt: zone(p.ci,d,p.early1,p.early2,p.early_sl,True,True)
         if main and cfg.targets_visibility=='Show':
             # Static matplotlib chart: estimate label width in candle units; no pixel-exact canvas parity.
-            extra=max(len('E1 ('+fmt(p.e1)+')') if cfg.potential_reversal_zone in ('Show','Show Entry 1 Only') else 0,len('E2 ('+fmt(p.e2)+')') if cfg.potential_reversal_zone in ('Show','Show Entry 2 Only') else 0,len('SL ('+fmt(p.sl)+')') if cfg.stop_loss=='Show' else 0)*(max(1,last-start)/160)
+            extra=max(len('E1 ('+fmt(p.e1)+')') if cfg.potential_reversal_zone in ('Show','Show Entry 1 Only') else 0,len('E2 ('+fmt(p.e2)+')') if not p.single and cfg.potential_reversal_zone in ('Show','Show Entry 2 Only') else 0,len('SL ('+fmt(p.sl)+')') if cfg.stop_loss=='Show' else 0)*(max(1,last-start)/160)
             for k,tp in enumerate(p.targets,1):
                 line(ts,tp,te+extra,tp,pc)
                 text((ts+te+extra)/2,tp,f'{p.target_prefix} {k} ({fmt(tp)})'+(' ('+percent(p.gain(tp))+')' if cfg.percentages else ''),pc,ha='center',va='center',bbox=dict(facecolor=bg,edgecolor='none',pad=1.5))
         label_y=min(p.sl,p.early_sl) if alt and main else p.early_sl if alt else p.sl
-        width=p.e1-p.e2 if main else p.early1-p.early2
+        width=max(p.e1-p.e2,p.e1-p.sl if p.single else 0) if main else p.early1-p.early2
         if cfg.show_fvg and p.fvg_zone:
-            # V47: reuse the displayed PRZ boundary, including its frozen historical edge.
+            # V50: reuse the displayed PRZ boundary, including its frozen historical edge.
             j,top,bot=p.fvg_zone
             if right>=j:
                 ax.add_patch(Rectangle((j,min(real(top),real(bot))),right-j,top-bot,facecolor='#F59E0B',alpha=.15,zorder=1))
@@ -1028,14 +1038,25 @@ def render_chart(result,path,bars=180):
         if cfg.strength_details!='Hide':
             full=['RSI Divergence','MACD Crossover','Order Block','Fair Value Gap','Fibonacci Accuracy','Trendline','Trendline Breakout','Reversal Confirmation']
             compact=cfg.strength_details=='Show Compact'; rows=[]
-            for k,(short,ok) in enumerate(p.strength_items):
-                color='#22C55E' if ok else '#EF4444'; mark='✓' if ok else '✗'
-                if compact:
-                    rows.append(TextArea(short+' '+mark,textprops=dict(color=color,fontsize=7,ha='center',bbox=dict(boxstyle='round,pad=.25',facecolor='#102B29' if ok else '#302027',edgecolor='none'))))
+            # Vector equivalents of ✅ / ❌ keep the marks visible even on
+            # installations without a color-emoji font.
+            def strength_mark(ok):
+                da=DrawingArea(10,10,0,0)
+                if ok:
+                    da.add_artist(FancyBboxPatch((.3,.3),9.4,9.4,boxstyle='round,pad=0,rounding_size=1.3',facecolor='#22C55E',edgecolor='none'))
+                    da.add_artist(Line2D([2.1,4.1,8],[5,2.8,7.5],color='white',lw=1.25,solid_capstyle='round'))
                 else:
-                    rows.append(HPacker(children=[TextArea(mark,textprops=dict(color=color,fontsize=8)),TextArea(full[k].ljust(23),textprops=dict(color='#E2E8F0',fontsize=7,family='monospace')),TextArea('+1' if ok else '+0',textprops=dict(color=color,fontsize=7))],align='center',pad=0,sep=5))
+                    for xx,yy in [([2,8],[2,8]),([2,8],[8,2])]:
+                        da.add_artist(Line2D(xx,yy,color='#EF4444',lw=1.7,solid_capstyle='round'))
+                return da
+            for k,(short,ok) in enumerate(p.strength_items):
+                color='#22C55E' if ok else '#EF4444'
+                label=TextArea(short if compact else full[k].ljust(23),textprops=dict(color=color if compact else '#E2E8F0',fontsize=7,**({} if compact else {'family':'monospace'})))
+                parts=[label,strength_mark(ok)]
+                if not compact: parts.append(TextArea('+1' if ok else '+0',textprops=dict(color=color,fontsize=7)))
+                rows.append(HPacker(children=parts,align='center',pad=0,sep=2 if compact else 5))
             content=HPacker(children=rows,align='center',pad=0,sep=6) if compact else VPacker(children=rows,align='left',pad=0,sep=3)
-            panel=AnnotationBbox(content,(p.ci if early or not main else d,real(label_y-width*.25)),xybox=(0,16 if bearish else -16),boxcoords='offset points',box_alignment=(.5,0 if bearish else 1),frameon=not compact,bboxprops=dict(boxstyle='round,pad=.5',facecolor='#111727',edgecolor='#354153'),zorder=8)
+            panel=AnnotationBbox(content,(p.ci if early or not main else d,real(label_y-width*.25)),xybox=(0,16 if bearish else -16),boxcoords='offset points',box_alignment=(.5,0 if bearish else 1),frameon=True,bboxprops=dict(boxstyle='round,pad=.5',facecolor='#111727',edgecolor='#354153'),zorder=8)
             ax.add_artist(panel)
     ax.set_xlim(start-3,max([last+32]+[max(display_bounds(p,cfg,last)[2:])+8 for p in shown])); ax.autoscale(axis='y'); ax.grid(color='#8090A0',alpha=.15); ax.tick_params(colors='#C1CAD9'); ax.yaxis.tick_right()
     ticks=list(range(start,last+1,max(1,(last-start)//7)))
@@ -1048,10 +1069,17 @@ def render_chart(result,path,bars=180):
 def self_test():
     from dataclasses import replace
     cfg=Settings()
-    assert cfg.max_draw==30 and cfg.min_stop_loss==0 and cfg.max_stop_loss==30 and cfg.minimum_rrr=='All Ratios' and cfg.prospective_threshold==1.
+    assert cfg.max_draw==30 and cfg.min_stop_loss==0 and cfg.max_stop_loss==30 and cfg.minimum_rrr=='All Ratios' and cfg.prospective_threshold==.618 and cfg.calculated_bars==400 and cfg.lookback==140
     cfg=replace(cfg,min_stop_loss=1,max_stop_loss=4,minimum_rrr='1:1')
     assert cfg.overlap_mode=='Show All Patterns' and 'Lightning Bolt' in cfg.visible and 'Closed' not in cfg.statuses
-    for pct,factor in [(3,.5),(4,.5),(4.5,.4),(5,.4),(6,.4),(10,.333)]: assert math.isclose(stop_price(100+pct,100),100-pct*factor)
+    for pct,factor in [(.5,1),(1,1),(3,.5),(4,.5),(4.5,.4),(5,.4),(6,.4),(10,.333)]: assert math.isclose(stop_price(100+pct,100),100-pct*factor)
+    assert math.isclose(stop_price(101.1,100),99)
+    assert stop_price(110,100,settings=Settings(stop_loss_method='E2 as SL'))==100
+    assert math.isclose(stop_price(110,100,settings=Settings(stop_loss_method='Fibonacci'),origin=200,span=100,r2=1),87)
+    assert math.isclose(stop_price(110,100,settings=Settings(stop_loss_method='Fibonacci'),origin=200,span=100,r2=1.618,kind=7),0)
+    assert math.isclose(stop_price(110,100,settings=Settings(stop_loss_method='E2 as SL'),kind=5,origin=300,span=100),100)
+    assert zone_eligible(100,95,95,110,Settings(),True)
+    assert zone_eligible(100,100,95,110,Settings(),True)
     for a in (100.,-100.):
         for pct in (1.,4.): assert zone_eligible(a+.4,a-.4,a-pct,a+pct,cfg)
         for pct in (.99999,4.00001): assert not zone_eligible(a+.4,a-.4,a-pct,a+2*pct,cfg)
@@ -1075,24 +1103,46 @@ def self_test():
     assert p.status.startswith('T 1 hit (-4.00%)') and p.gain(-108)>0
     assert GARTLEY_TP==(.382,.5,.618,.786,1.,1.272,1.618)
     assert Settings(min_strength=6,stop_loss='Hide',pattern_label='Hide',overlap_mode="Don't Repeat Same Pattern").min_strength==6
-    print('V47 self-test passed: defaults, risk and RRR boundaries, stop buffers, Shark scan, retained closed records and bearish percentages.')
+    cs2=[Candle(str(i),v,v,v,v,10) for i,v in enumerate([200,300,240,270,145,109,135,139])]
+    seed=Seed(1,300,2,240,50,300,300,3,270)
+    standard=Engine(cs2,Settings())
+    standard.register(seed,4,5,0,200,40,.6,.5,1.618,1.902)
+    late=Engine(cs2,Settings(crab_entry='1.902'))
+    late.register(seed,4,5,0,200,40,.6,.5,1.618,1.902)
+    assert standard.active and late.active
+    a,b=standard.active[0],late.active[0]
+    assert b.single and b.e1==a.e2 and b.sl==a.sl and b.targets==(a.e1,)+a.targets[:6]
+    late.update(b,5); assert b.hit and b.di==5 and not b.second and not b.recovery
+    late.update(b,7); assert b.best_tp>=1 and not b.recovery
+    cs3=[Candle(str(i),v,v,v,v,10) for i,v in enumerate([200,300,240,270,220,205,185])]
+    for method in ('Fibonacci','E2 as SL'):
+        engine=Engine(cs3,Settings(stop_loss_method=method,stop_loss_type='Touch'))
+        engine.register(seed,4,1,0,200,40,.6,.5,.886,1.)
+        assert engine.active
+        trial=engine.active[0]
+        assert trial.single==(method=='E2 as SL')
+        assert math.isclose(trial.sl,200 if trial.single else 187)
+        engine.update(trial,5); assert trial.hit and not trial.second
+        engine.update(trial,6); assert trial.closed and trial.second==(method=='Fibonacci')
+    print('V50 self-test passed: defaults, risk and RRR boundaries, stop buffers, Shark scan, retained closed records and bearish percentages.')
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('csv',nargs='?',help='Chronological OHLCV CSV for one timeframe')
     parser.add_argument('--tick-size',type=float)
-    parser.add_argument('--history',type=int,default=800)
-    parser.add_argument('--lookback',type=int,default=400)
+    parser.add_argument('--history',type=int,default=400)
+    parser.add_argument('--lookback',type=int,default=140)
     parser.add_argument('--last-open',action='store_true')
     parser.add_argument('--show',nargs='+',choices=NAMES,default=list(Settings().visible),help='Visible patterns; scanning always checks all eight')
     parser.add_argument('--overlap',choices=('Show All Patterns',"Don't Repeat Same Pattern",'One Pattern Only','Two Patterns','Three Patterns','Four Patterns'),default='Show All Patterns')
     parser.add_argument('--status',nargs='+',choices=('Prospective','Active (Entry Valid)','Active (Targets Hit)','Closed (Profit)','Closed (Loss)','Closed (Break-even)'),default=list(Settings().statuses),help='Visible trade states only')
     parser.add_argument('--direction',choices=('Bearish Patterns','Bullish Patterns','Both'),default='Bullish Patterns')
     parser.add_argument('--lightning-bolt-prz',choices=('PRZ Only','PRZ 2 Only','Both'),default='Both')
+    parser.add_argument('--crab-entry',choices=('1.618','1.902'),default='1.618')
     parser.add_argument('--minimum-rrr',choices=('All Ratios','1:1','1.5:1','2:1','2.5:1','3:1'),default='All Ratios')
-    parser.add_argument('--min-stop-loss',type=float,default=0.,help='Minimum planned loss percentage from average entry')
-    parser.add_argument('--max-stop-loss',type=float,default=30.,help='Maximum planned loss percentage from average entry')
-    parser.add_argument('--stop-loss-method',choices=('Classic','Below OBs','Adaptive ATR'),default='Classic')
+    parser.add_argument('--min-stop-loss',type=float,default=0.,help='Minimum planned loss percentage from average entry or single E1')
+    parser.add_argument('--max-stop-loss',type=float,default=30.,help='Maximum planned loss percentage from average entry or single E1')
+    parser.add_argument('--stop-loss-method',choices=('Classic','Below OBs','Adaptive ATR','Fibonacci','E2 as SL'),default='Classic')
     parser.add_argument('--stop-loss-type',choices=('Candle Close','Touch'),default='Candle Close')
     parser.add_argument('--trailing-type',choices=('2-Target Trailing','1-Target Trailing'),default='2-Target Trailing')
     parser.add_argument('--entry1-as-target',choices=('On','Off'),default='On')
@@ -1101,8 +1151,9 @@ def main():
     parser.add_argument('--targets-visibility',choices=('Show','Hide'),default='Show')
     parser.add_argument('--stop-loss',choices=('Show','Hide'),default='Show',help='Chart visibility only')
     parser.add_argument('--pattern-label',choices=('Show','Hide'),default='Show',help='Chart visibility only')
+    parser.add_argument('--pattern-strength',choices=tuple(', '.join(map(str,range(i,9))) for i in range(9)),help='Cumulative strength filter, overrides --min-strength')
     parser.add_argument('--min-strength',type=int,choices=range(0,9),default=0)
-    parser.add_argument('--prospective-threshold',type=float,choices=(.382,.5,.618,.886,1.,1.13),default=1.)
+    parser.add_argument('--prospective-threshold',type=float,choices=(.382,.5,.618,.886,1.,1.13),default=.618)
     parser.add_argument('--max-draw',type=int,default=30)
     parser.add_argument('--high-precision-only',action='store_true')
     parser.add_argument('--show-ob',action='store_true')
@@ -1110,13 +1161,25 @@ def main():
     parser.add_argument('--show-tl',action='store_true')
     parser.add_argument('--percentages',action='store_true')
     parser.add_argument('--strength-details',choices=('Show Details','Show Compact','Hide'),default='Show Compact')
+    parser.add_argument('--major',type=int,default=8)
+    parser.add_argument('--minor',type=int,default=2)
+    parser.add_argument('--max-a',type=int,default=16)
+    parser.add_argument('--rsi-length',type=int,default=14)
+    parser.add_argument('--macd-fast',type=int,default=12)
+    parser.add_argument('--macd-slow',type=int,default=26)
+    parser.add_argument('--macd-signal',type=int,default=9)
+    parser.add_argument('--ob-length',type=int,default=5)
+    parser.add_argument('--ob-keep',type=int,default=25)
+    parser.add_argument('--mitigation',choices=('Wick','Close'),default='Wick')
+    parser.add_argument('--hide-ratios',action='store_true')
+    parser.add_argument('--show-other-ob',action='store_true')
     parser.add_argument('--output',help='Optional JSON output path')
     parser.add_argument('--chart',help='Optional PNG chart; requires matplotlib')
     parser.add_argument('--self-test',action='store_true')
     args=parser.parse_args()
     if args.self_test: self_test(); return
     if not args.csv: parser.error('CSV file required (or use --self-test)')
-    cfg=Settings(calculated_bars=args.history,lookback=args.lookback,tick_size=args.tick_size,visible=tuple(args.show),statuses=tuple(args.status),overlap_mode=args.overlap,patterns_type=args.direction,minimum_rrr=args.minimum_rrr,min_stop_loss=args.min_stop_loss,max_stop_loss=args.max_stop_loss,lightning_bolt_prz=args.lightning_bolt_prz,prospective_threshold=args.prospective_threshold,max_draw=args.max_draw,potential_reversal_zone=args.potential_reversal_zone,targets_visibility=args.targets_visibility,stop_loss=args.stop_loss,stop_loss_method=args.stop_loss_method,stop_loss_type=args.stop_loss_type,trailing_type=args.trailing_type,entry1_as_target=args.entry1_as_target=="On",harmonic_patterns=args.harmonic_patterns,pattern_label=args.pattern_label,min_strength=args.min_strength,high_precision_only=args.high_precision_only,show_ob=args.show_ob,show_fvg=args.show_fvg,show_tl=args.show_tl,percentages=args.percentages,strength_details=args.strength_details)
+    cfg=Settings(major=args.major,minor=args.minor,max_a=args.max_a,rsi_length=args.rsi_length,macd_fast=args.macd_fast,macd_slow=args.macd_slow,macd_signal=args.macd_signal,ob_length=args.ob_length,ob_keep=args.ob_keep,mitigation=args.mitigation,show_ratios=not args.hide_ratios,show_other_ob=args.show_other_ob,calculated_bars=args.history,lookback=args.lookback,tick_size=args.tick_size,visible=tuple(args.show),statuses=tuple(args.status),overlap_mode=args.overlap,patterns_type=args.direction,minimum_rrr=args.minimum_rrr,min_stop_loss=args.min_stop_loss,max_stop_loss=args.max_stop_loss,lightning_bolt_prz=args.lightning_bolt_prz,crab_entry=args.crab_entry,prospective_threshold=args.prospective_threshold,max_draw=args.max_draw,potential_reversal_zone=args.potential_reversal_zone,targets_visibility=args.targets_visibility,stop_loss=args.stop_loss,stop_loss_method=args.stop_loss_method,stop_loss_type=args.stop_loss_type,trailing_type=args.trailing_type,entry1_as_target=args.entry1_as_target=="On",harmonic_patterns=args.harmonic_patterns,pattern_label=args.pattern_label,min_strength=int(args.pattern_strength[0]) if args.pattern_strength else args.min_strength,high_precision_only=args.high_precision_only,show_ob=args.show_ob,show_fvg=args.show_fvg,show_tl=args.show_tl,percentages=args.percentages,strength_details=args.strength_details)
     candles=read_csv(args.csv,args.last_open)
     if not candles: parser.error('CSV contains no candles')
     result=scan(candles,cfg)
@@ -1127,19 +1190,16 @@ def main():
     if args.chart: render_chart(result,args.chart)
 
 
-
 # =====================================================================
-#  Telegram notifier — Suhaib Harmonic Strategy Indicator V26
-#  (1) Prospective alert: pattern appears as "Prospective" (threshold 1)
-#      on a CLOSED candle and passes the display filters.
-#  (2) APEX alert (live price): first when price comes within +1% above
-#      ENTRY 1 (0.6%); re-sent (as a reply to the first APEX) every time price
-#      goes back up to T1 and then returns to +1% above ENTRY 1.
-#      Stops for good when price reaches ENTRY 1 (order filled) or T4.
-#  (3) Self-healing: any error is caught and the bot restarts itself; on every
-#      (re)start it also sends still-valid signals formed in the last few
-#      hours (marked as missed) so nothing is lost while it was down.
-#  The V47 engine above is Suhaib's file unchanged, except Engine.run merges extra-X like the JS.
+#  Telegram notifier — Suhaib Harmonic Strategy Indicator V50 (Scanner / Tracker spec of 20-12-2026)
+#  (1) New pattern on a CLOSED candle (30m/1h/2h/4h, permitted coins, bullish, strength 0-8, SL 1-4%):
+#      APEX message first (no buttons), then the details/strength message as a reply (buttons only there).
+#  (2) Strength (8 V50 items) edited live; a short reply when the total goes up or down.
+#  (3) Near-entry APEX (ENTRY 1 < price <= ENTRY 1 x 1.006), again only after a new cycle through a target.
+#  (4) Tracker: Entry 1/2, Entry Target 1, TP1..TP7, moved stops (touch), original SL (candle close),
+#      cancel (C / B break, Bolt time) with the APEX PAIR line marked '❌ ملغية'. Daily report after midnight.
+#  (5) Self-healing restarts; missed signals of the last 3 hours on every (re)start.
+#  The V50 engine above is Suhaib's file unchanged, except Engine.run merges extra-X like the JS.
 # =====================================================================
 import os, time, socket, threading, traceback, urllib.request, urllib.parse, urllib.error
 from datetime import datetime, timezone, timedelta
@@ -1155,20 +1215,19 @@ CHAT_ID = os.environ.get('TG_CHAT') or '-1005889053996'
 CHANNEL_LINK = 'https://t.me/Suhaib_HSI_Signals_bot'
 SITE_URL = 'https://mohammadnemrat1234-cell.github.io/orderbook-radar/'   # signal page (GitHub Pages)
 FREECHART_LAYOUT = 'l_73991f5a-8616-4896-a6bf-72edab07eeeb'
-TIMEFRAMES = ['5m', '15m', '30m', '1h', '4h']   # can be changed from the website settings page
-ALLOWED_TFS = ('5m', '15m', '30m', '1h', '4h')
-DIRECTION = 'Bullish Patterns'       # APEX is sent for bullish (spot) patterns only
+TIMEFRAMES = ['30m', '1h', '2h', '4h']   # can be changed from the website settings page
+ALLOWED_TFS = ('5m', '15m', '30m', '1h', '2h', '4h')
+DIRECTION = 'Bullish Patterns'       # bullish (spot) patterns only
 PROSPECTIVE_THRESHOLD = 1.0
-MIN_STRENGTH = 4                     # V32 scale 0-7; the live value comes from docs/settings.json
-MIN_STOP_LOSS, MAX_STOP_LOSS = 1.0, 4.0   # % from average entry
-MINIMUM_RRR = '1.5:1'
-APEX_NEAR_PCT = 0.6                  # APEX when price <= ENTRY 1 * (1 + 0.6%)
-APEX_STOP_TARGET = 4                 # stop APEX after price reaches T4
-APEX_REARM_GAP = 0.3                 # re-arm target must sit at least 0.3% above the +1% zone (T1, else T2, ...)
-APEX_MIN_GAP_MIN = 15                # at least 15 minutes between two APEX messages of the same pattern
+MIN_STRENGTH = 0                     # 0-8: every strength is accepted (live value from docs/settings.json)
+MIN_STOP_LOSS, MAX_STOP_LOSS = 1.0, 4.0   # % from the average entry (or the single entry), both inclusive
+MINIMUM_RRR = 'All Ratios'
+APEX_NEAR_PCT = 0.6                  # near-entry APEX zone: ENTRY 1 < price <= ENTRY 1 * 1.006
+APEX_STOP_TARGET = 4                 # no more APEX once price reaches T4 before entry
+GMT3 = timezone(timedelta(hours=3))  # every time in the channel is GMT+3
 POLL_SEC = 15                        # live price check interval
-MAX_TRACK_DAYS = 14
-SEND_TEST_MESSAGE_ON_START = True    # one silent "bot started" message (first start only, not on auto-restarts)
+MAX_TRACK_DAYS = 30                  # a pattern that never fills is dropped silently after this (open trades never)
+SEND_TEST_MESSAGE_ON_START = True    # 'bot started' notice — in your PRIVATE chat only, never in the channel
 CATCHUP_BARS = 1                     # normal hourly run: only patterns formed on the candle that just closed
 CATCHUP_HOURS_ON_START = 3           # on every (re)start: also send still-valid signals formed in the last 3 hours
 USE_GOOGLE_DRIVE = True              # Colab: keep candles + state in Google Drive so a Colab restart loses nothing
@@ -1345,22 +1404,11 @@ def tg_edit(mid, text, buttons=None):
             log(f'Telegram edit error: {e}'); time.sleep(2)
     return False
 
-def strength_edit_text(info, new, now_ms):
-    """The first signal message, with the strength line updated and the change history under it."""
-    base = info['p_text']; old = info['strength']
-    base = base.replace(f'| القوة: {old}/8', f'| القوة: {new}/8 (كانت {old}/8)' if new != old else f'| القوة: {new}/8', 1)
-    hist = info.setdefault('strength_hist', [])
-    t = datetime.fromtimestamp(now_ms / 1000, TZ_JO).strftime('%H:%M')
-    hist.append(f"{'⬆️' if new > info.get('shown_strength', old) else '⬇️'} القوة {'ارتفعت' if new > info.get('shown_strength', old) else 'انخفضت'} إلى {new}/8 — 🇯🇴 {t}")
-    hist[:] = hist[-6:]
-    return base + '\n\n🔄 تحديث القوة:\n' + '\n'.join(hist)
-
-
 # ---------------- Settings from the website (docs/settings.json, edited from the site's settings page) ----------------
 SETTINGS_API = 'https://api.github.com/repos/mohammadnemrat1234-cell/orderbook-radar/contents/docs/settings.json'
 SETTINGS_RAW = 'https://raw.githubusercontent.com/mohammadnemrat1234-cell/orderbook-radar/main/docs/settings.json'
 USE_REMOTE_SETTINGS = os.environ.get('HSI_REMOTE_SETTINGS', '1') == '1'
-CHANNEL_ON = True; UPGRADE_ALERTS = True; TRADING_ON = True
+CHANNEL_ON = True; STRENGTH_ALERTS = True; TRADING_ON = True
 BINANCE_KEY_SET = bool(os.environ.get('BINANCE_KEY', '').strip() and os.environ.get('BINANCE_SECRET', '').strip())
 VISIBLE_PATTERNS = None          # None = all eight
 _remote_last = None; _remote_checked = 0; _qual_reset = False
@@ -1378,14 +1426,14 @@ def _validated(j):
     num('min_strength', 0, 8, int); num('min_stop_loss', 0, 50); num('max_stop_loss', 0.1, 50)
     if 'min_stop_loss' in out and 'max_stop_loss' in out and out['min_stop_loss'] >= out['max_stop_loss']:
         out.pop('min_stop_loss'); out.pop('max_stop_loss')
-    if j.get('minimum_rrr') in ('All Ratios', '1:1', '1.5:1', '2:1'): out['minimum_rrr'] = j['minimum_rrr']
+    if j.get('minimum_rrr') in ('All Ratios', '1:1', '1.5:1', '2:1', '2.5:1', '3:1'): out['minimum_rrr'] = j['minimum_rrr']
     try:
-        if float(j['prospective_threshold']) in (.382, .5, .618, .886, 1.): out['prospective_threshold'] = float(j['prospective_threshold'])
+        if float(j['prospective_threshold']) in (.382, .5, .618, .886, 1., 1.13): out['prospective_threshold'] = float(j['prospective_threshold'])
     except Exception: pass
     if isinstance(j.get('patterns'), list):
         pats = tuple(x for x in NAMES if x in j['patterns'])
         if pats: out['patterns'] = pats
-    num('apex_near_pct', 0.05, 10); num('apex_stop_target', 1, 7, int); num('apex_min_gap_min', 1, 1440, int)
+    num('apex_near_pct', 0.05, 10); num('apex_stop_target', 1, 7, int)
     num('catchup_hours', 0, 48); num('trade_usdt', 6, 100000); num('max_open_trades', 1, 50, int)
     num('daily_max_loss_usdt', 0.5, 1000000)
     if isinstance(j.get('timeframes'), list):
@@ -1395,9 +1443,9 @@ def _validated(j):
 
 def refresh_remote_settings(force=False):
     """Read the settings saved from the website. Checked every 5 minutes; never crashes the bot."""
-    global _remote_last, _remote_checked, CHANNEL_ON, UPGRADE_ALERTS, TRADING_ON, VISIBLE_PATTERNS
+    global _remote_last, _remote_checked, CHANNEL_ON, STRENGTH_ALERTS, TRADING_ON, VISIBLE_PATTERNS
     global MIN_STRENGTH, MIN_STOP_LOSS, MAX_STOP_LOSS, MINIMUM_RRR, PROSPECTIVE_THRESHOLD
-    global TIMEFRAMES, APEX_NEAR_PCT, APEX_STOP_TARGET, APEX_MIN_GAP_MIN, CATCHUP_HOURS_ON_START, TRADE_USDT, MAX_OPEN_TRADES, DAILY_MAX_LOSS_USDT
+    global TIMEFRAMES, APEX_NEAR_PCT, APEX_STOP_TARGET, CATCHUP_HOURS_ON_START, TRADE_USDT, MAX_OPEN_TRADES, DAILY_MAX_LOSS_USDT
     if not USE_REMOTE_SETTINGS or (not force and time.time() - _remote_checked < 300): return
     _remote_checked = time.time()
     j = None
@@ -1413,18 +1461,18 @@ def refresh_remote_settings(force=False):
     global _qual_reset
     first = _remote_last is None; _remote_last = v
     if not first: _qual_reset = True     # new filters: don't post every old pattern that now happens to qualify
-    CHANNEL_ON = v.get('channel_on', CHANNEL_ON); UPGRADE_ALERTS = v.get('upgrade_alerts', UPGRADE_ALERTS)
+    CHANNEL_ON = v.get('channel_on', CHANNEL_ON); STRENGTH_ALERTS = v.get('upgrade_alerts', STRENGTH_ALERTS)
     TRADING_ON = v.get('trading_on', TRADING_ON); VISIBLE_PATTERNS = v.get('patterns', VISIBLE_PATTERNS)
     MIN_STRENGTH = v.get('min_strength', MIN_STRENGTH); TIMEFRAMES = list(v.get('timeframes', TIMEFRAMES))
     MIN_STOP_LOSS = v.get('min_stop_loss', MIN_STOP_LOSS); MAX_STOP_LOSS = v.get('max_stop_loss', MAX_STOP_LOSS)
     MINIMUM_RRR = v.get('minimum_rrr', MINIMUM_RRR); PROSPECTIVE_THRESHOLD = v.get('prospective_threshold', PROSPECTIVE_THRESHOLD)
     APEX_NEAR_PCT = v.get('apex_near_pct', APEX_NEAR_PCT); APEX_STOP_TARGET = v.get('apex_stop_target', APEX_STOP_TARGET)
-    APEX_MIN_GAP_MIN = v.get('apex_min_gap_min', APEX_MIN_GAP_MIN); CATCHUP_HOURS_ON_START = v.get('catchup_hours', CATCHUP_HOURS_ON_START)
+    CATCHUP_HOURS_ON_START = v.get('catchup_hours', CATCHUP_HOURS_ON_START)
     if not os.environ.get('TRADE_USDT_LOCK'):
         TRADE_USDT = v.get('trade_usdt', TRADE_USDT); MAX_OPEN_TRADES = v.get('max_open_trades', MAX_OPEN_TRADES)
         DAILY_MAX_LOSS_USDT = v.get('daily_max_loss_usdt', DAILY_MAX_LOSS_USDT)
     txt = (f'القناة: {"تعمل" if CHANNEL_ON else "متوقفة"} | الفريمات: {" ".join(TIMEFRAMES)} | القوة {MIN_STRENGTH}+ | الستوب {MIN_STOP_LOSS:g}%–{MAX_STOP_LOSS:g}% | RRR {MINIMUM_RRR} | '
-           f'Threshold {PROSPECTIVE_THRESHOLD:g} | APEX {APEX_NEAR_PCT:g}% حتى T{APEX_STOP_TARGET} | تنبيه ارتفاع القوة: {"نعم" if UPGRADE_ALERTS else "لا"} | '
+           f'Threshold {PROSPECTIVE_THRESHOLD:g} | APEX {APEX_NEAR_PCT:g}% حتى T{APEX_STOP_TARGET} | تنبيهات تغيّر القوة: {"نعم" if STRENGTH_ALERTS else "لا"} | '
            f'النماذج: {len(VISIBLE_PATTERNS or NAMES)}/8 | التداول الحقيقي: {("يعمل " + f"{TRADE_USDT:g}$ × {MAX_OPEN_TRADES}") if (TRADING_ON and BINANCE_KEY_SET) else "لا يعمل (لا توجد مفاتيح باينانس في كولاب)" if TRADING_ON else "موقوف من الموقع"}')
     log(('Website settings: ' if first else 'Website settings CHANGED: ') + txt)
     if not first and 'tg_private' in globals(): tg_private('⚙️ تم تطبيق إعدادات جديدة من الموقع\n' + txt.replace(' | ', '\n'))
@@ -1454,20 +1502,16 @@ def tv_web(sym, tf): return f'https://www.tradingview.com/chart/?symbol=BINANCE:
 def binance_link(sym): return f'https://app.binance.com/en/trade/{sym[:-4]}_USDT?type=spot'
 def freechart_link(sym): return f'https://thefreechart.com/chart?symbol=BINANCE:{sym}&layout={FREECHART_LAYOUT}'
 
-def buttons_for(info, mode):
+def buttons_for(info):
+    """Buttons — under the details/strength message only (never under APEX or tracker messages)."""
     sym, tf = info['sym'], info['tf']
-    rows = []
-    if SITE_OK:
-        rows.append([{'text': '🌐 افتح صفحة الإشارة', 'url': site_link(info, mode), 'style': 'primary'}])
-        tv = SITE_URL + '?' + urllib.parse.urlencode({'go': 'tv', 's': sym, 'tf': tf})
-    else:
-        tv = tv_web(sym, tf)
-    rows.append([{'text': '📊 TradingView', 'url': tv}, {'text': '🟡 Binance', 'url': binance_link(sym)}])
-    rows.append([{'text': '📈 The Free Chart', 'url': freechart_link(sym)}])
-    share_to = site_link(info, mode) if SITE_OK else binance_link(sym)
-    rows.append([{'text': '📤 مشاركة الإشارة', 'url': 'https://t.me/share/url?' + urllib.parse.urlencode(
-        {'url': share_to, 'text': f'{sym[:-4]}/USDT — {info["name"]} | Suhaib Harmonic Strategy'})}])
-    return rows
+    detail = site_link(info, 'p') if SITE_OK else tv_web(sym, tf)
+    share_to = site_link(info, 'p') if SITE_OK else binance_link(sym)
+    return [[{'text': '📊 Signal Details', 'url': detail, 'style': 'primary'}],
+            [{'text': '📈 TradingView', 'url': tv_web(sym, tf)}, {'text': '🟡 Binance', 'url': binance_link(sym)}],
+            [{'text': '📉 The Free Chart', 'url': freechart_link(sym)},
+             {'text': '🔗 Share', 'url': 'https://t.me/share/url?' + urllib.parse.urlencode(
+                 {'url': share_to, 'text': f'#{sym[:-4]}/USDT | {tf} | {info["name"]} — Harmonic Trading Strategy'})}]]
 
 
 # ---------------- Market data (cached to disk) ----------------
@@ -1575,154 +1619,212 @@ def log_track(event, tr, detail=''):
     write_log([event, tr['sym'], tr['tf'], tr['name'], tr['strength'], tr['e1'], tr['e2'], tr['sl'], tr['targets'][0], tr['targets'][3], detail])
 
 
-# ---------------- Messages ----------------
+# ---------------- Messages (V50 channel format — Suhaib's Scanner/Tracker spec) ----------------
 def t_in(ms, tz): return datetime.fromtimestamp(ms / 1000, tz)
+def t3(ms): return datetime.fromtimestamp(ms / 1000, GMT3)
 
-def prospective_message(info, r):
-    tick = info['tick']
-    pts = []
-    if r['x'] is not None: pts.append(f'X: {clean_price(r["x"], tick)}')
-    pts += [f'A: {clean_price(r["a"], tick)}', f'B: {clean_price(r["b"], tick)}', f'C: {clean_price(r["c"], tick)}']
-    avg = (info['e1'] + info['e2']) / 2
-    sl_pct = abs(avg - info['sl']) / abs(avg) * 100
-    prefix = 'T' if info['dir'] == 'Bearish' else 'TP'
-    ms = info['formed_close_ms']
-    late = info.get('late_min')
-    up = info.get('upgraded_ms')
-    lines = ([f'⬆️ النموذج أصبح الآن ضمن شروط القناة (القوة الآن {info["strength"]}/8)', '(ظهر على المؤشر سابقاً قبل أن يستوفي الشروط — غالباً بقوة أقل — ولم يُلمس الدخول بعد)', ''] if up else []) + ([f'⏪ إشارة فائتة — صدرت قبل {late} دقيقة أثناء توقف البوت، وما زالت صالحة', ''] if late else []) + ['🔔 نموذج استباقي جديد (Prospective)',
-             f'العملة: {info["sym"]} | الفريم: {info["tf"]}',
-             f'النموذج: {info["name"]} | القوة: {info["strength"]}/8',
-             f'الاتجاه: {AR_DIR[info["dir"]]}', '',
-             ' | '.join(pts),
-             f'{"PRZ 2" if r.get("chosen") == 2 else "PRZ"}: E1 {clean_price(info["e1"], tick)} — E2 {clean_price(info["e2"], tick)}',
-             f'وقف الخسارة SL: {clean_price(info["sl"], tick)} ({sl_pct:.2f}% من متوسط الدخول)', '', 'الأهداف:']
-    lines += [f'{prefix}{k}: {clean_price(t, tick)}' for k, t in enumerate(info['targets'], 1)]
-    lines += ['', f'🕐 وقت صدور الإشارة (إغلاق الشمعة) — {t_in(ms, TZ_JO):%Y-%m-%d}',
-              f'🇯🇴 الأردن: {t_in(ms, TZ_JO):%H:%M}',
-              f'🇪🇬 مصر: {t_in(ms, TZ_EG):%H:%M}',
-              f'🇮🇶 العراق: {t_in(ms, TZ_IQ):%H:%M}', '']
-    if up:
-        lines += [f'⬆️ وقت ارتفاع القوة: 🇯🇴 {t_in(up, TZ_JO):%H:%M} | 🇪🇬 {t_in(up, TZ_EG):%H:%M} | 🇮🇶 {t_in(up, TZ_IQ):%H:%M}', '']
-    bl = info.get('bolt')
-    if bl:
-        lines += ['⚡️ Lightning Bolt — الدخول مرتبط بالوقت:',
-                  f'• المنطقة الأساسية (الدخول 1 أعلاه) تُفعَّل فقط من 🇯🇴 {t_in(bl["d_ms"], TZ_JO):%m-%d %H:%M} حتى {t_in(bl["end_ms"], TZ_JO):%m-%d %H:%M}']
-        if bl.get('e1e') is not None:
-            lines += [f'• قبل ذلك الدخول فقط عبر PRZ 2: الدخول 1 {clean_price(bl["e1e"], tick)} | الدخول 2 {clean_price(bl["e2e"], tick)} | الستوب {clean_price(bl["sle"], tick)}']
-        lines += ['']
-    lines += ['تنبيه آلي من المؤشر — ليس توصية مالية.']
-    return '\n'.join(lines)
+def px_str(v, tick):
+    """Indicator price as text: tick decimals, trailing zeros dropped; any price above $1 keeps one decimal (700 -> 700.0)."""
+    s = clean_price(v, tick)
+    if v is not None and abs(v) > 1 and '.' not in s: s += '.0'
+    return s
+
+def pct_str(x):
+    """+4.22% / -7.62% / 0.00% (no sign at zero)."""
+    s = f'{x:.2f}'
+    if s in ('0.00', '-0.00'): return '0.00%'
+    return ('+' if x > 0 else '') + s + '%'
+
+def period_str(ms):
+    m = max(0, int(ms // 60000)); d, m = divmod(m, 1440); h, m = divmod(m, 60)
+    return f'{d} Days {h} Hours {m} Minutes' if d else f'{h} Hours {m} Minutes'
 
 APEX_SEP = '───────────────────'
 APEX_DIGITS = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣']
+PAIR_LINE = '💎 PAIR: {}/USDT'
 
-def apex_message(info, event_ms):
-    tick = info['tick']
-    e1, e2, sl = info['e1'], info['e2'], info['sl']
-    E1, E2, SL = (float(clean_price(v, tick)) for v in (e1, e2, sl))
+def apex_text(sym, tf, tick, e1, e2, sl, targets, single, time_ms):
+    """Suhaib's APEX template, literally. TP% from ENTRY 1; SL% from the average entry (or the single entry)."""
+    coin = sym[:-4]
+    E1 = float(clean_price(e1, tick)); E2 = float(clean_price(e2, tick)); SL = float(clean_price(sl, tick))
     lines = ['📈 Trader/ Suhaib AlMashhadani', APEX_SEP, '✨ بسم الله توكلت على الله ✨', APEX_SEP,
-             f'💎 PAIR: {info["sym"][:-4]}/USDT', '🔶 ENTRY ZONE:',
-             f'✨ ENTRY 1: {clean_price(e1, tick)}', f'✨ ENTRY 2: {clean_price(e2, tick)}', APEX_SEP, '🎯 TARGETS:']
-    for k, t in enumerate(info['targets']):
+             PAIR_LINE.format(coin), '🔶 ENTRY ZONE:', f'✨ ENTRY 1: {px_str(e1, tick)}']
+    if not single: lines.append(f'✨ ENTRY 2: {px_str(e2, tick)}')
+    lines += [APEX_SEP, '🎯 TARGETS:']
+    for k, t in enumerate(targets[:7]):
         T = float(clean_price(t, tick))
-        lines += [f'{APEX_DIGITS[k]} T{k+1}: {clean_price(t, tick)} ({(T / E1 - 1) * 100:.2f}%)', APEX_SEP]
-    sl_pct = (SL / ((E1 + E2) / 2) - 1) * 100
-    now = t_in(event_ms, TZ_JO)
-    lines += [f'🛑 SL: {clean_price(sl, tick)} ({info["tf"]}) ({sl_pct:.2f}%)', APEX_SEP,
+        lines += [f'{APEX_DIGITS[k]} T{k+1}: {px_str(t, tick)} ({(T / E1 - 1) * 100:.2f}%)', APEX_SEP]
+    avg = E1 if single else (E1 + E2) / 2
+    now = t3(time_ms)
+    lines += [f'🛑 SL: {px_str(sl, tick)} ({tf}) (-{abs((SL / avg - 1) * 100):.2f}%)', APEX_SEP,
               f'📅 Date: {now:%A} - {now:%Y-%m-%d}', f'⏰ Indicator Time:- {now:%H:%M} GMT+3', APEX_SEP,
               '🟠️️️️ Platform: Binance', APEX_SEP, '☪️ الحكم الشرعي: مباح ✅']
     return '\n'.join(lines)
 
+def tr_apex(tr, time_ms=None):
+    return apex_text(tr['sym'], tr['tf'], tr['tick'], tr['e1'], tr['e2'], tr['sl'], tr['targets'], tr.get('single'),
+                     time_ms or tr['formed_close_ms'])
+
+STRENGTH_NAMES = ['RSI Divergence', 'MACD Crossover', 'Order Block', 'Fair Value Gap', 'Fibonacci Accuracy',
+                  'Trendline', 'Trendline Breakout', 'Reversal Confirmation']
+
+def details_text(tr):
+    """Pattern details + live strength (the message the buttons sit under). Re-rendered on every strength edit."""
+    coin = tr['sym'][:-4]; bolt = tr.get('bolt'); kind = tr.get('det_kind', 'new')
+    lines = []
+    if tr.get('late_min') and kind == 'new': lines += [f'⏪ Missed Signal — Detected {tr["late_min"]} minutes ago', '']
+    if kind == 'bolt2': head = '⚡ Lightning Bolt Pattern Detected — Price Leads Time'
+    elif bolt: head = '⚡ Prospective Lightning Bolt Pattern Detected'
+    else: head = f'🔔 Prospective {tr["name"]} Pattern Detected'
+    items = tr.get('items') or [False] * 8
+    lines += [head, '', f'💎 #{coin}/USDT | {tr["tf"]}', '', f'💪 Pattern Strength: {sum(items)}/8', '']
+    lines += [f'{"✅" if ok else "❌"} {n}' for ok, n in zip(items, STRENGTH_NAMES)]
+    if bolt:
+        lines.append('')
+        if kind == 'bolt2':
+            lines += ['⏳ Early Entry [PRZ 2] — Activated ✅', f'Activated at {t3(tr["det_time"]):%Y-%m-%d %H:%M} GMT+3', '']
+        elif bolt.get('e1e') is not None:
+            lines += ['⏳ Early Entry [PRZ 2]', f'From now until {t3(bolt["d_ms"]):%Y-%m-%d %H:%M} GMT+3', '']
+        if bolt.get('main_ok', True):
+            lines += ['🕐 Main Entry [PRZ]', f'From {t3(bolt["d_ms"]):%Y-%m-%d %H:%M} to {t3(bolt["end_ms"]):%Y-%m-%d %H:%M} GMT+3', '']
+        lines.pop()
+    lines += ['', f'🕐 Indicator Time: {t3(tr.get("det_time") or tr["formed_close_ms"]):%H:%M} GMT+3']
+    return '\n'.join(lines)
+
+def tracker_text(tr, kind, k, ev_ms):
+    """Tracker notifications (replies to the active APEX). Profit = price move vs the activated entry average."""
+    coin = f'#{tr["sym"][:-4]}/USDT'; tick = tr['tick']
+    avg = (tr['e1'] + tr['e2']) / 2 if tr.get('e2_hit') else tr['e1']
+    per = period_str(ev_ms - tr['e1_min']) if tr.get('e1_min') is not None else '0 Hours 0 Minutes'
+    pc = lambda lvl: pct_str((lvl / avg - 1) * 100)
+    if kind == 'e1': return f'{coin} Entry 1 ✅\nEntry Price: {px_str(tr["e1"], tick)} 💵'
+    if kind == 'e2':
+        return (f'{coin} Entry 2 ✅\nEntry Price: {px_str(tr["e2"], tick)} 💵\n'
+                f'Average Entry Price: {px_str((tr["e1"] + tr["e2"]) / 2, tick)} 💰')
+    if kind == 'e1t': return f'{coin} Entry Target 1 ✅\nProfit: {pc(tr["e1"])} 📈\nMove Stop-Loss to Entry 2 🔒'
+    if kind == 'tp':
+        mv = 'Entry 1' if k <= 2 else f'Target {k - 2}'
+        return f'{coin} Take-Profit Target {k} ✅\nProfit: {pc(tr["targets"][k - 1])} 📈\nPeriod: {per} ⏰\nMove Stop-Loss to {mv} 🔒'
+    if kind == 'all': return f'{coin} All Targets Achieved 🎯\nProfit: {pc(tr["targets"][6])} 📈\nPeriod: {per} ⏰'
+    if kind == 'loss':
+        return f'{coin} Stop-Loss Hit ({tr["tf"].upper()} Candle Close) ❌\nLoss: {pc(tr["sl"])} 📉\nPeriod: {per} ⏰'
+    if kind == 'even': return f'{coin} Closed at Stop-Loss after reaching Entry Target 1 ⚠️\nProfit: 0.00% 📊\nPeriod: {per} ⏰'
+    if kind == 'trail':
+        return f'{coin} Closed at Stop-Loss after reaching Take-Profit Target {tr["best_tp"]} ⚠️\nProfit: {pc(tr["exit_px"])} 📊\nPeriod: {per} ⏰'
+    return ''
+
+CANCEL_REASONS = {'c': 'Price broke above point C before entry.',
+                  'b': 'Price broke above point B before entry.',
+                  'expire': 'Lightning Bolt expired. The allowed entry time has ended.'}
+
 
 # ---------------- Prospective scan ----------------
 def make_settings(tick):
+    """Channel settings (Suhaib V50 spec). Everything not listed = V50 defaults (crab 1.618, Bolt PRZ Both, 400/140 bars)."""
     return Settings(tick_size=tick, patterns_type=DIRECTION, prospective_threshold=PROSPECTIVE_THRESHOLD,
                     min_strength=MIN_STRENGTH, min_stop_loss=MIN_STOP_LOSS, max_stop_loss=MAX_STOP_LOSS,
-                    lightning_bolt_prz='PRZ Only',   # channel shows the main Bolt PRZ (PRZ 2 still shown inside the message); other options = V47 defaults
-                    minimum_rrr=MINIMUM_RRR, **({'visible': VISIBLE_PATTERNS} if VISIBLE_PATTERNS else {}))
+                    minimum_rrr=MINIMUM_RRR, high_precision_only=False, overlap_mode="Don't Repeat Same Pattern",
+                    stop_loss_method='Below OBs', stop_loss_type='Candle Close', trailing_type='2-Target Trailing',
+                    entry1_as_target=True, **({'visible': VISIBLE_PATTERNS} if VISIBLE_PATTERNS else {}))
 
 def alert_key(sym, tf, direction, name, xt, at, bt, ct):
     return '|'.join(map(str, (sym, tf, direction, name, xt, at, bt, ct)))
 
+def level_key(sym, name, e1, e2):
+    """Same pattern type + pair + same numeric ENTRY 1/2 = one signal, whatever the timeframe."""
+    return f'{sym}|{name}|{float(e1):.12g}|{float(e2):.12g}'
+
+def publish_signal(info, state):
+    """APEX first (no buttons), then the details/strength message as a reply to it (buttons only there)."""
+    apex = tr_apex(info)
+    mid = tg_send(apex)
+    if not mid: return False
+    info['apex_msg'] = info['apex_ref'] = mid; info['apex_text'] = apex
+    det = tg_send(details_text(info), buttons_for(info), reply_to=mid)
+    info['det_msg'] = det if det and det > 0 else None
+    return True
+
 def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS):
     candles = closed_candles(sym, tf, now_ms)
     if len(candles) < 100: return 0
-    res = scan(candles, make_settings(tick))
+    cfg = make_settings(tick)
+    res = scan(candles, cfg)
     cs = res.candles; last = len(cs) - 1
-    # every pattern the engine still keeps alive (used to retire APEX tracking of invalidated patterns)
-    alive = set(); score_now = {}
-    cfg_now = res.settings
+    alive = {}
     for p in res.active:
-        if not p.closed:
-            k_ = alert_key(sym, tf, 'Bearish' if p.bearish else 'Bullish', p.name,
-                           cs[p.xi].timestamp if p.xi is not None else None,
+        if not p.closed and not p.bearish:
+            k_ = alert_key(sym, tf, 'Bullish', p.name, cs[p.xi].timestamp if p.xi is not None else None,
                            cs[p.ai].timestamp, cs[p.bi].timestamp, cs[p.ci].timestamp)
-            alive.add(k_); score_now[k_] = display_pattern(p, cfg_now).score
-    # V47 strength can rise or fall while the pattern lives: keep the channel's first message up to date
+            alive[k_] = p
+    # live strength (V50 logic): edit the details message, and reply when the total changes
     for k_, tr in list(state['track'].items()):
-        if tr['sym'] != sym or tr['tf'] != tf or tr.get('state') == 'done' or not tr.get('p_text') or k_ not in score_now: continue
-        new = score_now[k_]
-        if new == tr.get('shown_strength', tr['strength']): continue
-        txt = strength_edit_text(tr, new, now_ms)
-        if tg_edit(tr.get('prospective_msg'), txt, buttons_for(tr, 'p')):
-            with LOCK: tr['shown_strength'] = new
-            log(f'STRENGTH edited: {sym} {tf} {tr["name"]} -> {new}/8')
+        if tr['sym'] != sym or tr['tf'] != tf or tr.get('state') == 'done' or tr.get('frozen') or not tr.get('det_msg'): continue
+        p = alive.get(k_)
+        if p is None: tr['frozen'] = True; continue          # indicator no longer holds it: keep the last strength
+        dp = display_pattern(p, res.settings)
+        items = [bool(ok) for _, ok in dp.strength_items]
+        if items != tr.get('items'):
+            old = sum(tr.get('items') or []); new = sum(items)
+            with LOCK: tr['items'] = items; tr['strength'] = new
+            tg_edit(tr['det_msg'], details_text(tr), buttons_for(tr))
+            if new != old and STRENGTH_ALERTS:
+                arrow, word = ('⬆️', 'Increased') if new > old else ('⬇️', 'Decreased')
+                tg_send(f'{arrow} Pattern Strength {word}: {old}/8 → {new}/8\n#{sym[:-4]}/USDT | {tf} | {tr["name"]}',
+                        reply_to=tr['det_msg'], dedupe=False)
+            log(f'STRENGTH {sym} {tf} {tr["name"]}: {old} -> {new} ({"".join("1" if x else "0" for x in items)})')
             save_state(state)
-    with LOCK:
-        for k, tr in state['track'].items():
-            if tr['sym'] == sym and tr['tf'] == tf and tr['state'] not in ('done', 'intrade') and k not in alive:
-                tr['state'] = 'done'; tr['reason'] = 'pattern invalidated by indicator'
-                log_track('apex_stop', tr, tr['reason'])
+        if p.strength_window_ended: tr['frozen'] = True     # V50: final strength after TP1 / stop
     sent = 0
     qk = f'{sym}|{tf}'
     with LOCK: prevq = state.setdefault('qual', {}).get(qk)
     prevq = set(prevq) if prevq is not None else None
     curq = []
     for r in res.records():
-        if r['category'] != 'Prospective' or r['formed_bar'] is None: continue
+        if r['category'] != 'Prospective' or r['formed_bar'] is None or r['direction'] != 'Bullish': continue
         key = alert_key(sym, tf, r['direction'], r['name'], r['x_time'], r['a_time'], r['b_time'], r['c_time'])
         curq.append(key)
         fresh = r['formed_bar'] >= last - (catchup - 1)
-        # pattern appeared earlier with strength < MIN_STRENGTH and only now reached it (e.g. 3 -> 4)
-        upgraded = (not fresh) and prevq is not None and key not in prevq
-        if upgraded and not UPGRADE_ALERTS: continue
-        if not (fresh or upgraded): continue
-        if not CHANNEL_ON: continue                   # paused from the website (still remembered as qualified)
-        late_min = None
-        if r['formed_bar'] < last:                    # older pattern: only if still actionable
-            if max(cs[k].high for k in range(r['formed_bar'] + 1, last + 1)) >= r['targets'][3]: continue   # ran to T4
-            if not upgraded: late_min = int((now_ms - (int(cs[r['formed_bar']].timestamp) + TF_MS[tf])) / 60000)
+        upgraded = (not fresh) and prevq is not None and key not in prevq     # met the filters only now
+        if not (fresh or upgraded) or not CHANNEL_ON: continue
+        lv = level_key(sym, r['name'], r['e1'], r['e2'])
         with LOCK:
             if key in state['sent']: continue
-            sig = f"{sym}|{tf}|{r['direction']}|{r['name']}|{r['e1']:.10g}|{r['e2']:.10g}|{r['sl']:.10g}"
-            if sig in state.setdefault('sent_sig', {}):   # same pattern levels under a shifted key: never twice
+            if lv in state.setdefault('sent_lv', {}):        # same type + pair + entries already published (any timeframe)
                 state['sent'][key] = time.time(); continue
-        info = {'key': key, 'sym': sym, 'tf': tf, 'tick': tick, 'name': r['name'], 'strength': r['strength'],
-                'dir': r['direction'], 'e1': r['e1'], 'e2': r['e2'], 'sl': r['sl'], 'targets': list(r['targets']),
-                'formed_close_ms': int(cs[r['formed_bar']].timestamp) + TF_MS[tf], 'late_min': late_min,
-                'upgraded_ms': (int(cs[last].timestamp) + TF_MS[tf]) if upgraded else None,
-                'x': r['x'], 'a': r['a'], 'b': r['b'], 'c': r['c'],
-                'x_time': r['x_time'], 'a_time': r['a_time'], 'b_time': r['b_time'], 'c_time': r['c_time']}
-        if r.get('kind') == 7 and not r.get('hit') and r.get('fixed_d') is not None:
-            # Lightning Bolt (indicator rules): main PRZ only counts from D's bar to time_end;
-            # before D only the early PRZ 2 can trigger, and then levels/targets switch to it.
+        late_min = None
+        if r['formed_bar'] < last and not upgraded:
+            late_min = int((now_ms - (int(cs[r['formed_bar']].timestamp) + TF_MS[tf])) / 60000)
+        formed_ms = (int(cs[last].timestamp) + TF_MS[tf]) if upgraded else int(cs[r['formed_bar']].timestamp) + TF_MS[tf]
+        p = alive.get(key)
+        if p is None: continue
+        items = [bool(ok) for _, ok in display_pattern(p, res.settings).strength_items]
+        single = bool(r.get('single'))
+        info = {'key': key, 'v50': True, 'sym': sym, 'tf': tf, 'tick': tick, 'name': r['name'], 'kind': r['kind'],
+                'strength': sum(items), 'items': items, 'dir': 'Bullish', 'single': single,
+                'e1': r['e1'], 'e2': r['e1'] if single else r['e2'], 'sl': r['sl'], 'targets': list(r['targets']),
+                'b': r['b'], 'c': r['c'], 'formed_close_ms': formed_ms, 'late_min': late_min,
+                'x': r['x'], 'a': r['a'], 'x_time': r['x_time'], 'a_time': r['a_time'], 'b_time': r['b_time'], 'c_time': r['c_time']}
+        if r['kind'] == 7 and r.get('fixed_d') is not None:
             t0, tfm = int(cs[last].timestamp), TF_MS[tf]
-            info['bolt'] = {'d_ms': t0 + (r['fixed_d'] - last) * tfm, 'end_ms': t0 + (r['time_end'] - last + 1) * tfm,
-                            'p1': r['primary1'], 'p2': r['primary2'],
-                            'e1e': r.get('early1'), 'e2e': r.get('early2'), 'sle': r.get('early_sl')}
-        p_text = prospective_message(info, r)
-        mid = tg_send(p_text, buttons_for(info, 'p'))
-        if not mid: continue
+            preview = bool(r.get('preview_only'))
+            src = p
+            e1e, e2e, sle, p1, p2 = src.early1, src.early2, src.early_sl, src.primary1, src.primary2
+            d_ms = t0 + (r['fixed_d'] - last) * tfm
+            early_ok = e1e is not None and d_ms > formed_ms and zone_eligible(e1e, e2e, sle, p1, res.settings, False)
+            info['bolt'] = {'d_ms': d_ms, 'end_ms': t0 + (r['time_end'] - last + 1) * tfm,
+                            'p1': p1, 'p2': p2, 'main_ok': not preview,
+                            'e1e': e1e if early_ok else None, 'e2e': e2e if early_ok else None, 'sle': sle if early_ok else None,
+                            'tgt_e': [p1] + list(src.targets[:6]) if early_ok else None}
+            if not preview: info.update(e1=p1, e2=p2, sl=src.sl, targets=list(src.targets))
+        if not publish_signal(info, state): continue
         sent += 1
-        log(f'PROSPECTIVE sent: {sym} {tf} {r["name"]} strength {r["strength"]}' + (f' (missed, {late_min} min ago)' if late_min else ''))
+        log(f'SIGNAL sent: {sym} {tf} {r["name"]} strength {info["strength"]}/8' + (f' (missed, {late_min} min ago)' if late_min else ''))
         with LOCK:
-            state['sent'][key] = time.time(); state.setdefault('sent_sig', {})[sig] = time.time()
-            if r['direction'] == 'Bullish':
-                info.update(state='armed', apex_first=None, apex_count=0, prospective_msg=mid, p_text=p_text, shown_strength=r['strength'],
-                            last_min=info['formed_close_ms'], near_min=None, created=time.time())
-                state['track'][key] = info
+            state['sent'][key] = time.time(); state['sent_lv'][lv] = time.time()
+            info.update(state='armed', last_min=formed_ms, near_min=None, created=time.time(), events=[])
+            state['track'][key] = info
         save_state(state)                             # saved at once: a restart must never re-send it
-        log_track('prospective', info)
+        log_track('signal', info)
         trader_on_signal(info, state)
     with LOCK: state['qual'][qk] = curq
     return sent
@@ -1730,6 +1832,8 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS):
 def _safe_fetch(sym, tf, now_ms):
     try: closed_candles(sym, tf, now_ms)
     except Exception as e: log(f'{sym} {tf}: fetch error {e}')
+
+TF_ORDER = ['4h', '2h', '1h', '30m', '15m', '5m']     # bigger timeframe first: it wins a same-pattern duplicate
 
 def run_cycle(tfs, ticks, state, catchup_hours=0, bars=None):
     global _qual_reset
@@ -1740,179 +1844,167 @@ def run_cycle(tfs, ticks, state, catchup_hours=0, bars=None):
     now_ms = int(time.time() * 1000)
     total = 0
     from concurrent.futures import ThreadPoolExecutor
-    for tf in tfs:
+    for tf in sorted(tfs, key=lambda x: TF_ORDER.index(x) if x in TF_ORDER else 99):
         with ThreadPoolExecutor(4) as ex:
             list(ex.map(lambda s: _safe_fetch(s, tf, now_ms), list(ticks)))
         for sym, tick in ticks.items():
             cb = max(CATCHUP_BARS, int(round(catchup_hours * 3_600_000 / TF_MS[tf]))) if catchup_hours else CATCHUP_BARS
             if bars and bars.get(tf): cb = max(cb, bars[tf])     # candles skipped while a long cycle was running
             try: total += scan_symbol(sym, tf, tick, now_ms, state, cb)
-            except Exception as e: log(f'{sym} {tf}: error {e}')
-        log(f'{tf}: scanned {len(ticks)} coins, prospective alerts this cycle: {total}')
+            except Exception as e: log(f'{sym} {tf}: error {e!r}')
+        log(f'{tf}: scanned {len(ticks)} coins, signals this cycle: {total}')
     save_state(state)
 
 
-# ---------------- APEX live monitor ----------------
-def apex_step(tr, minutes, price, now_ms):
-    """Pure state machine. minutes = [(open_ms, high, low)] of 1m candles since the last check
-    (the newest one may still be forming). Returns 'send' when an APEX must go out now."""
-    if tr['state'] == 'done': return None
-    if tr['state'] == 'intrade': return trade_events(tr, minutes, price)
-    if tr.get('name') == 'Lightning Bolt' and 'bolt' not in tr:
-        tr['state'] = 'done'; tr['reason'] = 'old Lightning Bolt tracking without time window (retired)'; return None
-    e1 = tr['e1']; t_stop = tr['targets'][APEX_STOP_TARGET - 1]
-    near = e1 * (1 + APEX_NEAR_PCT / 100)
-    seen = [m for m in minutes if m[0] + 60_000 > tr['formed_close_ms']]      # only after the signal candle closed
+# ---------------- Live tracker (every 15 s, 1-minute candles) ----------------
+def legacy_fix(tr):
+    """Patterns published by the older version: keep following them with the new tracker messages."""
+    if tr.get('v50'): return
+    tr['v50'] = True; tr['legacy'] = True; tr['frozen'] = True
+    tr['apex_msg'] = tr['apex_ref'] = tr.get('apex_first') or tr.get('prospective_msg')
+    tr['det_msg'] = None; tr['single'] = False; tr['events'] = []
+    tr.setdefault('kind', NAMES.index(tr['name']) if tr['name'] in NAMES else 0)
+    for k_ in ('qty', 'left', 'cost', 'proceeds', 'pm_last', '_closes'): tr.pop(k_, None)
     b = tr.get('bolt')
-    if b:
-        hit = None
-        for m in seen:
-            st, hi, lo = m
-            if b['e1e'] is not None and st < b['d_ms'] and lo <= b['e1e'] and hi >= b['e2e']:
-                tr.update(e1=b['e1e'], e2=b['e2e'], sl=b['sle'], targets=[b['p1']] + tr['targets'][:-1], early=True)
-                e1 = tr['e1']; hit = m; break
-            if b['d_ms'] <= st < b['end_ms'] and lo <= b['p1'] and hi >= b['p2']:
-                hit = m; break
-        if not hit and now_ms >= b['end_ms']:
-            tr['state'] = 'done'; tr['reason'] = 'Lightning Bolt time window ended without entry'; return None
-    else:
-        hit = next((m for m in seen if m[2] <= e1), None)
-        if not hit and price <= e1: hit = (now_ms // 60_000 * 60_000, price, price)
-    if hit:
-        tr['state'] = 'intrade'; tr['reason'] = 'entry 1 reached (order filled)'
-        tr['e1_min'] = hit[0]
-        tr['best_tp'] = 0; tr['e2_hit'] = False
-        tr.setdefault('events', []).append(('e1', None))
-        return trade_events(tr, [m for m in seen if m[0] >= tr['e1_min']], price)
-    c = tr.get('c')                                   # bullish: price breaks above point C before entry -> pattern failed
-    if c and (any(hi > c for _, hi, _ in seen) or price > c):
-        tr['state'] = 'done'; tr['reason'] = 'C broken before entry (pattern invalidated)'; return 'cancel'
-    if tr['state'] == 'watch': return None             # APEX finished (T4), still watching for a C break
-    if b and now_ms < b['d_ms']: return None            # Lightning Bolt: main PRZ not active yet
-    if any(hi >= t_stop for _, hi, _ in seen) or price >= t_stop:
-        tr['state'] = 'watch'; tr['reason'] = f'T{APEX_STOP_TARGET} reached before entry'; return None
-    # "back to T1": if T1 lies inside the +1% zone (common), use the first target clearly above it,
-    # otherwise price would bounce between T1 and the zone and re-send every minute.
-    rearm = next((t for t in tr['targets'] if t >= near * (1 + APEX_REARM_GAP / 100)), tr['targets'][-1])
+    if b and 'tgt_e' not in b: b['tgt_e'] = [b['p1']] + tr['targets'][:-1] if b.get('e1e') is not None else None
     if tr['state'] == 'near':
-        after = [hi for st, hi, _ in seen if st > tr['near_min']]          # minutes fully after the APEX minute
-        if price >= rearm or any(hi >= rearm for hi in after):
-            tr['state'] = 'armed'
-    if tr['state'] == 'armed' and price <= near:
-        if tr.get('last_sent_ms') and now_ms - tr['last_sent_ms'] < APEX_MIN_GAP_MIN * 60_000:
-            return None                                                     # cooldown: try again later
-        tr['state'] = 'near'; tr['near_min'] = (now_ms // 60_000) * 60_000; tr['last_sent_ms'] = now_ms
-        return 'send'
-    return None
+        nr = tr['e1'] * (1 + APEX_NEAR_PCT / 100); tr['rearm'] = next((t for t in tr['targets'] if t > nr), tr['targets'][-1])
+    if tr['state'] == 'intrade':
+        tr.setdefault('best_tp', 0); tr.setdefault('e2_hit', False); tr.setdefault('e1t', False)
+        tr.setdefault('e1_min', tr.get('last_min'))
 
-# ---------------- Paper bot 2 (Suhaib's trade management) ----------------
-PAPER_USDT = 100          # per signal: half at entry 1, half at entry 2
-PAPER_FEE = 0.1           # % per side
-SELL_PLAN = {1: 0.50, 3: 0.25, 5: 0.25}   # share of the position sold at TP1 / TP3 / TP5
-
-def pm_stop(tr):
-    """Current stop: (price, touch?). Original SL needs a candle CLOSE; moved stops only a touch."""
+def tr_stop(tr):
+    """2-Target Trailing: TP1/TP2 -> Entry 1, TP3 -> T1, TP4 -> T2 ... Moved stops work on touch; the original SL on a candle close."""
     k, T = tr['best_tp'], tr['targets']
     if k >= 3: return T[k - 3], True
     if k >= 1: return tr['e1'], True
     if tr['e2_hit'] and tr['e1t']: return tr['e2'], True
     return tr['sl'], False
 
-def pm_sell(tr, frac, px):
-    q = min(tr['qty'] * frac, tr['left'])
-    tr['left'] -= q; tr['proceeds'] += q * px * (1 - PAPER_FEE / 100)
+def close_trade(tr, cls, kind, px, st, ev):
+    tr['state'] = 'done'; tr['cls'] = cls; tr['exit_px'] = px; tr['frozen'] = True
+    avg = (tr['e1'] + tr['e2']) / 2 if tr['e2_hit'] else tr['e1']
+    tr['result_pct'] = 0.0 if kind == 'even' else (px / avg - 1) * 100
+    tr['reason'] = f'closed ({kind})'
+    ev.append((kind, None, st))
 
-def pm_close(tr, px, cls, why, ev):
-    if tr['left'] > 1e-12: pm_sell(tr, 1.0, px)
-    tr['left'] = 0; tr['state'] = 'done'; tr['reason'] = why
-    tr['cls'] = cls; tr['net'] = 100 * (tr['proceeds'] - tr['cost']) / tr['cost']
-    ev.append(('close', None))
-
-def pm_bar(tr, hi, lo, close, ev):
-    """One bar after entry 1. close=None when this bar is not the close of a signal-timeframe candle."""
-    T = tr['targets']
-    if not tr['e2_hit'] and tr['best_tp'] == 0 and lo <= tr['e2']:
-        tr['e2_hit'] = True; q2 = PAPER_USDT / 2 / tr['e2']
-        tr['qty'] += q2; tr['left'] += q2; tr['cost'] += PAPER_USDT / 2 * (1 + PAPER_FEE / 100); ev.append(('e2', None))
-    stop, touch = pm_stop(tr)
+def trade_minute(tr, st, hi, lo, close, tf_close, ev):
+    """One 1m candle after ENTRY 1. close=None while the minute is still forming. Conservative order: stops before targets."""
+    T = tr['targets']; new_e2 = False
+    if not tr['single'] and not tr['e2_hit'] and tr['best_tp'] == 0 and lo <= tr['e2']:
+        tr['e2_hit'] = True; new_e2 = True; ev.append(('e2', None, st))
+    stop, touch = tr_stop(tr)
     if touch and lo <= stop:
-        if tr['best_tp'] >= 1: pm_close(tr, stop, 'win', 'moved stop touched', ev)
-        else: pm_close(tr, stop, 'even', 'back to entry 2 after Entry 1 Target', ev)
+        if tr['best_tp'] >= 1: close_trade(tr, 'win', 'trail', stop, st, ev)
+        else: close_trade(tr, 'even', 'even', stop, st, ev)
         return
-    if not touch and close is not None and close <= stop:
-        pm_close(tr, close, 'loss', 'candle closed below original SL', ev); return
-    if tr['e2_hit'] and not tr['e1t'] and tr['best_tp'] == 0 and hi >= tr['e1']:
-        tr['e1t'] = True; ev.append(('e1t', None))
-    while tr['best_tp'] < 7 and hi >= T[tr['best_tp']]:
-        tr['best_tp'] += 1; k = tr['best_tp']
-        if k in SELL_PLAN: pm_sell(tr, SELL_PLAN[k], T[k - 1])
-        ev.append(('tp', k))
-        if tr['left'] <= 1e-9 * tr['qty'] or k == 7:
-            pm_close(tr, T[k - 1], 'win', f'TP{k} — position fully sold', ev); return
+    if not touch and tf_close is not None and tf_close < tr['sl']:
+        close_trade(tr, 'loss', 'loss', tr['sl'], st, ev); return
+    # a fresh fill (entry minute / new ENTRY 2) may come after the high: only the close proves a rebound
+    progress = close if (new_e2 or st == tr['e1_min']) else hi
+    if progress is None: return
+    if tr['e2_hit'] and not tr['e1t'] and tr['best_tp'] == 0 and progress >= tr['e1']:
+        tr['e1t'] = True; ev.append(('e1t', None, st))
+    prev = tr['best_tp']
+    while tr['best_tp'] < 7 and progress >= T[tr['best_tp']]:
+        tr['best_tp'] += 1
+        if tr['best_tp'] == 7: break
+        ev.append(('tp', tr['best_tp'], st))
+    if tr['best_tp'] >= 1: tr['frozen'] = True                     # strength is final after TP1
+    if tr['best_tp'] == 7:
+        close_trade(tr, 'win', 'all', T[6], st, ev); return
+    if tr['best_tp'] > prev and close is not None:
+        stop, _ = tr_stop(tr)
+        if close <= stop: close_trade(tr, 'win', 'trail', stop, st, ev)
 
-def trade_events(tr, minutes, price):
-    """After entry 1 (1m candles): channel replies + paper bot 2 management, until the trade closes."""
-    ev = tr.setdefault('events', [])
-    if 'qty' not in tr:                                   # entry 1 just filled
-        q1 = PAPER_USDT / 2 / tr['e1']
-        tr.update(qty=q1, left=q1, cost=PAPER_USDT / 2 * (1 + PAPER_FEE / 100), proceeds=0.0, e1t=False)
-    tfm = TF_MS.get(tr['tf'], 3_600_000); closes = tr.get('_closes', {})
-    for st, hi, lo in minutes:
-        if st < tr['e1_min'] or st <= tr.get('pm_last', -1): continue
-        tf_close = closes.get(st) if (st + 60_000) % tfm == 0 else None
-        if st == tr['e1_min']:                           # entry minute: E2 / stop only, no targets
-            hi = min(hi, tr['e1'])
-        if st not in closes and st + 60_000 > int(time.time() * 1000):
-            # forming minute: touches count now, a close does not
-            pm_bar(tr, hi, lo, None, ev)
-            if tr['state'] == 'done': return 'events'
-            break
-        pm_bar(tr, hi, lo, tf_close, ev); tr['pm_last'] = st
-        if tr['state'] == 'done': return 'events'
-    return 'events' if ev else None
+def run_trade(tr, minutes, now_ms):
+    tfm = TF_MS.get(tr['tf'], 3_600_000)
+    for st, hi, lo, cl in minutes:
+        if st < tr['e1_min'] or st <= tr.get('tk_last', -1): continue
+        done_min = st + 60_000 <= now_ms
+        tf_close = cl if (done_min and (st + 60_000) % tfm == 0) else None
+        trade_minute(tr, st, hi, lo, cl if done_min else None, tf_close, tr['events'])
+        if tr['state'] == 'done': return
+        if not done_min: break                        # forming minute: looked at again next time
+        tr['tk_last'] = st
 
-def event_text(tr, kind, k):
-    tick = tr['tick']; E1 = tr['e1']; avg = (tr['e1'] + tr['e2']) / 2 if tr.get('e2_hit') else E1
-    head = f'{tr["sym"][:-4]}/USDT | {tr["tf"]} | {tr["name"]}'
-    if kind == 'e1' and tr.get('early'):
-        return (f'✅ تم تفعيل الدخول عبر PRZ 2 (المنطقة المبكرة قبل وقت D)\nالدخول 1: {clean_price(E1, tick)} | الدخول 2: {clean_price(tr["e2"], tick)} | '
-                f'الستوب: {clean_price(tr["sl"], tick)}\nالأهداف تبدأ من {clean_price(tr["targets"][0], tick)}\n{head}')
-    if kind == 'e1': return f'✅ تم تفعيل الدخول 1 عند {clean_price(E1, tick)}\n{head}'
-    if kind == 'e2': return f'✅ تم تفعيل الدخول 2 عند {clean_price(tr["e2"], tick)} — المتوسط الآن {clean_price(avg, tick)}\n{head}'
-    if kind == 'e1t': return f'🔁 تحقق هدف الدخول 1 (Entry 1 Target) — الستوب إلى الدخول 2 ({clean_price(tr["e2"], tick)})\n{head}'
-    if kind == 'tp':
-        T = tr['targets'][k - 1]; st, _ = pm_stop(tr)
-        sold = f' — بيع {int(SELL_PLAN[k] * 100)}%' if k in SELL_PLAN else ''
-        return (f'🎯 تحقق الهدف {k}: {clean_price(T, tick)} (+{(T / avg - 1) * 100:.2f}%){sold}\n'
-                f'الستوب الآن: {clean_price(st, tick)}\n{head}')
-    icon = {'win': '🟢 ناجحة', 'loss': '🔴 خاسرة', 'even': '⚪ متعادلة'}[tr['cls']]
-    why = {'win': 'تحقق هدف ثم العودة لمستوى التأمين' if tr['left'] == 0 and tr['best_tp'] < 5 else 'تم بيع كامل الكمية عند الأهداف',
-           'loss': 'إغلاق شمعة تحت وقف الخسارة الأصلي', 'even': 'تحقق الدخولان ثم هدف الدخول 1 ثم العودة للدخول 2'}[tr['cls']]
-    if tr['cls'] == 'win' and tr['reason'] == 'moved stop touched': why = 'تحقق هدف ثم العودة لمستوى التأمين'
-    return (f'🏁 أُغلقت الصفقة: {icon}\n{why}\nأعلى هدف: {tr["best_tp"]} | النتيجة الورقية: {tr["net"]:+.2f}% بعد العمولة '
-            f'({PAPER_USDT * tr["net"] / 100 * (1 if tr["e2_hit"] else 0.5):+.2f}$)\n{head}')
+def enter(tr, st):
+    tr['state'] = 'intrade'; tr['e1_min'] = st; tr['best_tp'] = 0; tr['e2_hit'] = False; tr['e1t'] = False
+    tr['events'].append(('e1', None, st))
 
-def paper_record(state, tr):
+def pre_step(tr, minutes, price, now_ms):
+    """Before entry: PRZ 2 / PRZ fill, C or B break (cancel), Bolt expiry, T4 (stop APEX), near-entry APEX."""
+    seen = [m for m in minutes if m[0] + 60_000 > tr['formed_close_ms']]
+    b = tr.get('bolt')
+    for m in seen:
+        st, hi, lo, cl = m
+        if tr.get('c') and hi >= tr['c']: return 'c'
+        if tr.get('kind') in (5, 6) and tr.get('b') and hi >= tr['b']: return 'b'
+        if b:
+            if b.get('e1e') is not None and st < b['d_ms'] and lo <= b['e1e'] and hi >= b['e2e']:
+                tr.update(e1=b['e1e'], e2=b['e2e'], sl=b['sle'], targets=list(b['tgt_e']), early=True)
+                enter(tr, st); return 'bolt2'
+            if b.get('main_ok', True) and b['d_ms'] <= st < b['end_ms'] and lo <= b['p1'] and hi >= b['p2']:
+                enter(tr, st); return 'entry'
+            if st >= b['end_ms']: return 'expire'
+        elif lo <= tr['e1']:
+            enter(tr, st); return 'entry'
+        if hi >= tr['targets'][APEX_STOP_TARGET - 1] and tr['state'] != 'watch':
+            tr['state'] = 'watch'; tr['reason'] = f'T{APEX_STOP_TARGET} reached before entry (APEX stopped)'
+        if tr['state'] == 'near' and st > (tr.get('near_min') or 0) and hi >= tr.get('rearm', float('inf')):
+            tr['state'] = 'armed'                                # a new approach cycle after reaching a target
+    if b and now_ms >= b['end_ms']: return 'expire'
+    if tr['state'] == 'watch': return None
+    if b and (now_ms < b['d_ms'] or not b.get('main_ok', True)): return None   # no near alert before the PRZ window
+    near = tr['e1'] * (1 + APEX_NEAR_PCT / 100)
+    if tr['state'] == 'armed' and tr['e1'] < price <= near:
+        tr['state'] = 'near'; tr['near_min'] = (now_ms // 60_000) * 60_000
+        tr['rearm'] = next((t for t in tr['targets'] if t > near), tr['targets'][-1])
+        return 'near'
+    return None
+
+def result_record(state, tr):
     with LOCK:
-        state.setdefault('paper', []).append({'sym': tr['sym'], 'tf': tr['tf'], 'name': tr['name'], 'cls': tr['cls'],
-            'net': round(tr['net'], 3), 'usd': round(PAPER_USDT * tr['net'] / 100 * (1 if tr['e2_hit'] else 0.5), 3),
-            'best': tr['best_tp'], 'ms': int(time.time() * 1000)})
-        state['paper'] = state['paper'][-2000:]
+        state.setdefault('results', []).append({'sym': tr['sym'], 'tf': tr['tf'], 'name': tr['name'], 'cls': tr['cls'],
+            'pct': round(tr['result_pct'], 4), 'best': tr['best_tp'], 'ms': int(time.time() * 1000)})
+        state['results'] = state['results'][-3000:]
 
 def daily_report(state):
-    """Once a day (after midnight Jordan time): yesterday's closed paper trades -> channel."""
+    """After midnight (Asia/Amman): yesterday's closed trades, silent. Statistics only — no money management."""
     today = datetime.now(TZ_JO).strftime('%Y-%m-%d')
     if state.get('report_day') == today: return
     if state.get('report_day') is None: state['report_day'] = today; return
     y = (datetime.now(TZ_JO) - timedelta(days=1)).strftime('%Y-%m-%d')
-    rows = [p for p in state.get('paper', []) if datetime.fromtimestamp(p['ms'] / 1000, TZ_JO).strftime('%Y-%m-%d') == y]
-    allr = state.get('paper', [])
+    rows = [p for p in state.get('results', []) if datetime.fromtimestamp(p['ms'] / 1000, TZ_JO).strftime('%Y-%m-%d') == y]
     w = sum(p['cls'] == 'win' for p in rows); l = sum(p['cls'] == 'loss' for p in rows); e = sum(p['cls'] == 'even' for p in rows)
-    usd = sum(p['usd'] for p in rows); tot = sum(p['usd'] for p in allr)
-    lines = [f'📊 التقرير اليومي — {y}', f'صفقات مغلقة: {len(rows)} | 🟢 {w} | 🔴 {l} | ⚪ {e}',
-             f'نتيجة اليوم: {usd:+.2f}$ (حساب ورقي 1000$ — 100$ لكل إشارة)', f'الإجمالي منذ البداية: {tot:+.2f}$ من {len(allr)} صفقة', '']
-    lines += [f'{ {"win": "🟢", "loss": "🔴", "even": "⚪"}[p["cls"]] } {p["sym"][:-4]} {p["tf"]} {p["name"]}: {p["net"]:+.2f}%' for p in rows[-25:]]
-    if tg_send('\n'.join(lines), silent=True): state['report_day'] = today
+    wr = f'{100 * w / len(rows):.2f}'.rstrip('0').rstrip('.') if rows else '0'
+    lines = ['📊 Daily Trading Report', f'📅 {y}', '', f'📋 Closed Trades: {len(rows)}', f'🟢 Profitable: {w}', f'🔴 Losing: {l}',
+             f'⚪ Break-Even: {e}', f'📈 Win Rate: {wr}%']
+    if rows:
+        lines += ['', 'Trade Results:', '']
+        lines += [f'{ {"win": "🟢", "loss": "🔴", "even": "⚪"}[p["cls"]] } #{p["sym"][:-4]}/USDT | {p["tf"]} | {p["name"]}: '
+                  f'{"0.00%" if p["cls"] == "even" else pct_str(p["pct"])}' for p in rows]
+    text = '\n'.join(lines)
+    while len(text) > 4000: lines.pop(); text = '\n'.join(lines)
+    if tg_send(text, silent=True): state['report_day'] = today
+
+def cancel_pattern(tr, why):
+    """Reply 'Trade Cancelled' to the main APEX, then mark the APEX PAIR line '❌ ملغية' (the only allowed APEX edit)."""
+    coin = tr['sym'][:-4]
+    tg_send(f'#{coin}/USDT Trade Cancelled ❌\nReason: {CANCEL_REASONS[why]}', reply_to=tr.get('apex_msg'))
+    if tr.get('apex_text') and tr.get('apex_msg'):
+        txt = tr['apex_text'].replace(PAIR_LINE.format(coin), PAIR_LINE.format(coin) + ' ❌ ملغية', 1)
+        tg_edit(tr['apex_msg'], txt)
+    tr['state'] = 'done'; tr['frozen'] = True; tr['reason'] = f'pattern invalidated: {CANCEL_REASONS[why]}'
+    log(f'CANCEL: {tr["sym"]} {tr["tf"]} {tr["name"]} — {CANCEL_REASONS[why]}')
+    log_track('cancel', tr, why)
+
+def send_events(tr, state):
+    for kind, num, st in tr.get('events', []):
+        tg_send(tracker_text(tr, kind, num, st), reply_to=tr.get('apex_ref'), dedupe=True)
+        log(f'TRACKER {kind}{num or ""}: {tr["sym"]} {tr["tf"]} {tr["name"]}')
+        if kind in ('trail', 'all', 'loss', 'even'): result_record(state, tr)
+    tr['events'] = []
 
 def monitor_once(state):
     with LOCK:
@@ -1921,44 +2013,51 @@ def monitor_once(state):
     changed = False
     for k, tr in live.items():
         try:
-            if time.time() - tr['created'] > MAX_TRACK_DAYS * 86400:
-                tr['state'] = 'done'; tr['reason'] = 'expired'
+            legacy_fix(tr); tr.setdefault('events', [])
+            s_items, s_frozen, s_det = tr.get('items'), tr.get('frozen'), tr.get('det_msg')
+            if tr['state'] != 'intrade' and time.time() - tr['created'] > MAX_TRACK_DAYS * 86400:
+                tr['state'] = 'done'; tr['reason'] = f'no entry within {MAX_TRACK_DAYS} days (tracking ended)'
             else:
                 data = binance('/api/v3/klines', {'symbol': tr['sym'], 'interval': '1m', 'startTime': tr['last_min'], 'limit': 1000})
                 time.sleep(REQUEST_PAUSE)
                 if not data: continue
                 now_ms = int(time.time() * 1000)
-                minutes = [(int(d[0]), float(d[2]), float(d[3])) for d in data]
+                minutes = [(int(d[0]), float(d[2]), float(d[3]), float(d[4])) for d in data]
                 price = float(data[-1][4])
-                act = apex_step(tr, minutes, price, now_ms)
+                if tr['state'] != 'intrade':
+                    act = pre_step(tr, minutes, price, now_ms)
+                    if act in ('c', 'b', 'expire'): cancel_pattern(tr, act)
+                    elif act == 'near':
+                        mid = tg_send(tr_apex(tr), reply_to=tr['apex_msg'], dedupe=False)
+                        if mid: log(f'APEX near-entry: {tr["sym"]} {tr["tf"]} {tr["name"]} price {price}'); log_track('apex', tr, f'price {price}')
+                        else: tr['state'] = 'armed'                  # retry next check
+                    elif act == 'bolt2':
+                        # Price leads time: new APEX with the PRZ 2 levels (reply to the main APEX), new details, then Entry 1
+                        t_act = tr['e1_min'] + 60_000
+                        mid = tg_send(tr_apex(tr, t_act), reply_to=tr['apex_msg'], dedupe=False)
+                        if mid and mid > 0: tr['apex_ref'] = mid
+                        tr['det_kind'] = 'bolt2'; tr['det_time'] = t_act; tr['frozen'] = False
+                        det = tg_send(details_text(tr), buttons_for(tr), reply_to=tr['apex_ref'])
+                        tr['det_msg'] = det if det and det > 0 else None
+                        log(f'BOLT PRZ 2 activated: {tr["sym"]} {tr["tf"]}')
+                    if tr['state'] == 'intrade':
+                        run_trade(tr, [m for m in minutes if m[0] >= tr['e1_min']], now_ms)
+                else:
+                    run_trade(tr, minutes, now_ms)
+                send_events(tr, state)
                 tr['last_min'] = minutes[-1][0]          # re-read the forming minute next time
-                if act == 'cancel':
-                    mid = tg_send(f'❌ أُلغيت الصفقة — {tr["sym"]} | {tr["tf"]} | {tr["name"]}\n'
-                                  f'السبب: السعر ارتفع وكسر النقطة C ({clean_price(tr["c"], tr["tick"])}) قبل الوصول للدخول، ففشل النموذج.',
-                                  reply_to=tr.get('apex_first') or tr.get('prospective_msg'))
-                    log(f'CANCEL sent: {tr["sym"]} {tr["tf"]} {tr["name"]} (C broken)')
-                    log_track('cancel', tr, 'C broken before entry')
-                for kind, num in tr.pop('events', []):        # (not 'k': that is the tracking key!)
-                    tg_send(event_text(tr, kind, num), reply_to=tr.get('prospective_msg'))
-                    if kind == 'close': paper_record(state, tr)
-                    log(f'TRADE EVENT {kind}{num or ""}: {tr["sym"]} {tr["tf"]} {tr["name"]}')
-                if act == 'send':
-                    mid = tg_send(apex_message(tr, now_ms), buttons_for(tr, 'a'), reply_to=tr['apex_first'], dedupe=False)
-                    if mid:
-                        tr['apex_count'] += 1
-                        if not tr['apex_first'] and mid > 0: tr['apex_first'] = mid
-                        log(f'APEX #{tr["apex_count"]} sent: {tr["sym"]} {tr["name"]} price {price}')
-                        log_track('apex', tr, f'#{tr["apex_count"]} price {price}')
-                    else:
-                        tr['state'] = 'armed'             # retry on the next check
             if tr['state'] == 'done':
-                log(f'APEX tracking ended: {tr["sym"]} {tr["name"]} — {tr.get("reason")}')
-                log_track('apex_stop', tr, tr.get('reason', ''))
+                log(f'Tracking ended: {tr["sym"]} {tr["tf"]} {tr["name"]} — {tr.get("reason")}')
+                log_track('track_end', tr, tr.get('reason', ''))
             with LOCK:
                 if k in state['track'] and state['track'][k]['state'] != 'done':
+                    cur = state['track'][k]                    # the scan thread may have changed the strength meanwhile
+                    if tr.get('det_msg') == s_det:
+                        if cur.get('items') != s_items: tr['items'] = cur.get('items'); tr['strength'] = cur.get('strength', tr['strength'])
+                        if cur.get('frozen') and not s_frozen: tr['frozen'] = True
                     state['track'][k] = tr; changed = True
         except Exception as e:
-            log(f'monitor {tr["sym"]}: {e}')
+            log(f'monitor {tr["sym"]}: {e!r}')
     if changed: save_state(state)
 
 def monitor_loop(state):
@@ -2132,6 +2231,8 @@ def trader_on_signal(info, state):
     if not (TRADING and TRADING_READY) or info['dir'] != 'Bullish': return
     if not TRADING_ON: tg_private(f'⏸ {info["sym"]}: إشارة جديدة لكن التداول موقوف من الموقع — لم يتم الدخول'); return
     sym = info['sym']
+    if info.get('single'):
+        tg_private(f'ℹ️ {sym}: نموذج بدخول واحد — لا يُتداول آلياً حالياً'); return
     if info.get('bolt'):
         tg_private(f'ℹ️ {sym}: نموذج Lightning Bolt — دخوله مرتبط بالوقت، لا يُتداول آلياً حالياً'); return
     with LOCK:
@@ -2372,11 +2473,15 @@ def run_bot(first=True):
     global STATE_REF
     state = load_state(); STATE_REF = state
     claim_instance()
+    # the channel itself gets no start message (Suhaib's spec): check admin rights quietly instead
+    try:
+        cm = http_json(f'https://api.telegram.org/bot{BOT_TOKEN}/getChatMember?chat_id={urllib.parse.quote(str(CHAT_ID))}&user_id={me["result"]["id"]}')
+        if cm.get('result', {}).get('status') not in ('administrator', 'creator'): raise RuntimeError('not admin')
+    except Exception as e:
+        raise RuntimeError(f'The bot cannot post to the channel ({e}): make sure it is an ADMIN of the channel and CHAT_ID is right.')
     if first and SEND_TEST_MESSAGE_ON_START:
-        ok = tg_send(f'✅ بوت الهارمونيك يعمل الآن\nالفريم: {", ".join(TIMEFRAMES)} | عدد العملات: {len(ticks)}\n'
-                     f'الفلاتر: القوة {MIN_STRENGTH}+ | الستوب {MIN_STOP_LOSS:g}%–{MAX_STOP_LOSS:g}% | RRR {MINIMUM_RRR}',
-                     [[{'text': '🌐 الموقع', 'url': SITE_URL, 'style': 'primary'}]] if SITE_OK else None, silent=True)
-        if not ok: raise RuntimeError('Could not post to the channel: make sure the bot is an ADMIN of the channel and CHAT_ID is right.')
+        tg_private(f'✅ بوت الهارمونيك V50 يعمل الآن\nالفريمات: {", ".join(TIMEFRAMES)} | عدد العملات: {len(ticks)}\n'
+                   f'الفلاتر: القوة {MIN_STRENGTH}+ | الستوب {MIN_STOP_LOSS:g}%–{MAX_STOP_LOSS:g}% | RRR {MINIMUM_RRR} | Threshold {PROSPECTIVE_THRESHOLD:g}')
     TRADING_READY = trading_startup_check()
     ensure_trader(state)
     ensure_monitor(state)

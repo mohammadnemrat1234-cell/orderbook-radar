@@ -10,7 +10,7 @@ const WSS = 'wss://data-stream.binance.vision/stream';
 const CHANNEL = 'https://t.me/Suhaib_HSI_Signals_bot';
 const LAYOUT = 'l_73991f5a-8616-4896-a6bf-72edab07eeeb';
 // The bot's filters (Telegram channel) — the site uses exactly the same ones.
-const BOT = { patterns_type: 'Bullish Patterns', prospective_threshold: 1, min_strength: 4, min_stop_loss: 1, max_stop_loss: 4, minimum_rrr: '1.5:1' };
+const BOT = { patterns_type: 'Bullish Patterns', prospective_threshold: 1, min_strength: 0, min_stop_loss: 1, max_stop_loss: 4, minimum_rrr: 'All Ratios' };
 // Settings page (docs/settings.json) — the bot and the site both read this file.
 const SET = { apex_near_pct: 0.6, apex_stop_target: 4 };
 function applySettings(j) {
@@ -32,7 +32,7 @@ const COINS = ('0G 2Z ACH ACT ADA AGLD AIXBT ALGO ALPINE ALT AMP ANKR APE API3 A
 const TVI = { '5m': '5', '15m': '15', '30m': '30', '1h': '60', '2h': '120', '4h': '240', '1d': 'D' };
 const TF_MS = { '5m': 3e5, '15m': 9e5, '30m': 18e5, '1h': 36e5, '2h': 72e5, '4h': 144e5, '1d': 864e5 };
 const Q = new URLSearchParams(location.search);
-const TF_OK = ['5m', '15m', '30m', '1h', '4h'];
+const TF_OK = ['5m', '15m', '30m', '1h', '2h', '4h'];
 let _tfSaved = null; try { _tfSaved = localStorage.getItem('hs_tf'); } catch (e) {}
 const TF = TVI[Q.get('tf')] ? Q.get('tf') : (TF_OK.includes(_tfSaved) ? _tfSaved : '1h');   // link > last choice > 1h
 // timeframe switch in the header: remembers the choice and reloads the page on that frame (same page/hash)
@@ -218,7 +218,7 @@ function onWorker(m) {
     case 'phase':
       S.phase = m.phase;
       if (m.phase === 'fetch') { S.cycle++; S.cycleStart = Date.now(); HS.log('sys', `cycle #${S.cycle} · ${m.reason} · syncing candles`); }
-      if (m.phase === 'scan') { resetPipe(); HS.log('scan', `V47 engine · scanning ${S.coins.length} coins · filters: strength ≥4 · stop 1–4% · R:R ≥1.5`); }
+      if (m.phase === 'scan') { resetPipe(); HS.log('scan', `V50 engine · scanning ${S.coins.length} coins · filters: ${rulesEn()}`); }
       if (m.phase === 'replay') HS.log('sys', 'replaying the bot hour by hour for paper trading & learning lab');
       break;
     case 'progress': S.prog = m; break;
@@ -235,7 +235,7 @@ function onWorker(m) {
         else {
           P.strength++;
           const avg = (r.e1 + r.e2) / 2, slp = 100 * (avg - r.sl) / avg, rr = (r.targets[0] - avg) / (avg - r.sl);
-          if (r.reason === 'sl') { P.rej.sl++; ev.stop = 3; HS.log('rej', `${base(m.sym)} ${r.name} · stop ${slp.toFixed(2)}% outside 1–4%`); }
+          if (r.reason === 'sl') { P.rej.sl++; ev.stop = 3; HS.log('rej', `${base(m.sym)} ${r.name} · stop ${slp.toFixed(2)}% outside ${BOT.min_stop_loss}–${BOT.max_stop_loss}%`); }
           else {
             P.sl++;
             if (r.reason === 'rrr') { P.rej.rrr++; ev.stop = 4; HS.log('rej', `${base(m.sym)} ${r.name} · R:R ${rr.toFixed(2)} < 1.5`); }
@@ -586,9 +586,9 @@ function goMode() {
 HS.boot = async function () {
   if (Q.get('go')) { $('#tape').classList.add('hide'); goMode(); return; }
   const sp = Q.get('s'); if (sp) { S.focus = sp.toUpperCase(); S.userFocus = true; }
-  // the scanner (V47 engine) runs in a worker so the page stays smooth
+  // the scanner (V50 engine) runs in a worker so the page stays smooth
   await loadSettings();
-  W = new Worker('assets/worker.js?v=25');
+  W = new Worker('assets/worker.js?v=26');
   W.onmessage = e => onWorker(e.data);
   W.onerror = e => HS.log('err', 'worker error: ' + (e.message || e));
   window.addEventListener('hashchange', route);

@@ -74,12 +74,12 @@ function makePrice(tick) {
 /* ---------- settings ---------- */
 function Settings(o) {
   const s = Object.assign({
-    calculated_bars: 800, lookback: 400, major: 8, minor: 2, max_a: 16, rsi_length: 14,
+    calculated_bars: 400, lookback: 140, major: 8, minor: 2, max_a: 16, rsi_length: 14,
     macd_fast: 12, macd_slow: 26, macd_signal: 9, ob_length: 5, ob_keep: 25, mitigation: 'Wick',
-    max_active: 120, max_draw: 30, tick_size: null, visible: NAMES.slice(), overlap_mode: 'Show All Patterns',
-    lightning_bolt_prz: 'PRZ Only', patterns_type: 'Bullish Patterns', minimum_rrr: '1:1',
-    min_stop_loss: 1., max_stop_loss: 4., stop_loss_method: 'Classic', stop_loss_type: 'Candle Close',
-    trailing_type: '2-Target Trailing', entry1_as_target: true, min_strength: 1,
+    max_active: 120, max_draw: 30, tick_size: null, visible: NAMES.slice(), overlap_mode: "Don't Repeat Same Pattern",
+    lightning_bolt_prz: 'Both', crab_entry: '1.618', patterns_type: 'Bullish Patterns', minimum_rrr: 'All Ratios',
+    min_stop_loss: 1., max_stop_loss: 4., stop_loss_method: 'Below OBs', stop_loss_type: 'Candle Close',
+    trailing_type: '2-Target Trailing', entry1_as_target: true, min_strength: 0,
     prospective_threshold: 1., statuses: ['Prospective', 'Active (Entry Valid)'], high_precision_only: false,
   }, o || {});
   if (s.min_stop_loss > s.max_stop_loss) { const t = s.min_stop_loss; s.min_stop_loss = s.max_stop_loss; s.max_stop_loss = t; }
@@ -95,7 +95,7 @@ class Pattern {
     fvg_zone: null, early_fvg_zone: null, reversal: false, reversal_bar: null, reversal_low: null,
     tlb: false, breakout_broken: false, tlb_break_bar: null, tlb_renew_from: null, tlb_required_peak: null,
     tlb_required_peak_price: null, tlb_before_entry: false, tlb_close: null, tlb_window_ended: false, breakout_line: null,
-    best_tp: 0, support: null, primary1: null, primary2: null, early1: null, early2: null, early_sl: null,
+    best_tp: 0, single: false, support: null, primary1: null, primary2: null, early1: null, early2: null, early_sl: null,
     fixed_d: null, time_end: null, chosen: 0, second: false, recovery: false, closed_bar: null, final_status: '',
     formed_bar: null, bearish: false, prz_freeze_bar: null }, f); }
   clone(changes) { const c = Object.create(Pattern.prototype); Object.assign(c, this, changes || {}); return c; }
@@ -145,10 +145,10 @@ const FIT_REFS = [
   [[.382, .5, .618], [2.618, 3.14, 3.618], [1.272, 1.618], null, .5],
   [[.886], [2.24, 2.618, 3.14, 3.618], [1, 1.272], null, 1],
 ];
-function zone_eligible(e1, e2, sl, tp1, cfg) {
+function zone_eligible(e1, e2, sl, tp1, cfg, single) {
   if (![e1, e2, sl, tp1].every(v => v != null && Number.isFinite(v))) return false;
-  const avg = (e1 + e2) / 2, base = Math.abs(avg), risk = avg - sl, reward = tp1 - avg;
-  if (!(base > 0 && e1 > e2 && sl < e2 && tp1 > e1 && risk > 0 && reward > 0)) return false;
+  const avg = single ? e1 : (e1 + e2) / 2, base = Math.abs(avg), risk = avg - sl, reward = tp1 - avg;
+  if (!(base > 0 && e1 >= e2 && sl <= e2 && tp1 > e1 && risk > 0 && reward > 0)) return false;
   const pct = 100 * risk / base;
   const tol = EPS * 32 * Math.max(Math.abs(e1), Math.abs(e2), Math.abs(sl), Math.abs(tp1));
   const pct_tol = 100 * tol / base;
@@ -157,10 +157,10 @@ function zone_eligible(e1, e2, sl, tp1, cfg) {
   return r === 0 || reward + tol * Math.max(1, r) >= r * risk;
 }
 // same checks, split by reason (for the website's accept/reject log)
-function zone_reason(e1, e2, sl, tp1, cfg) {
+function zone_reason(e1, e2, sl, tp1, cfg, single) {
   if (![e1, e2, sl, tp1].every(v => v != null && Number.isFinite(v))) return 'levels';
-  const avg = (e1 + e2) / 2, base = Math.abs(avg), risk = avg - sl, reward = tp1 - avg;
-  if (!(base > 0 && e1 > e2 && sl < e2 && tp1 > e1 && risk > 0 && reward > 0)) return 'levels';
+  const avg = single ? e1 : (e1 + e2) / 2, base = Math.abs(avg), risk = avg - sl, reward = tp1 - avg;
+  if (!(base > 0 && e1 >= e2 && sl <= e2 && tp1 > e1 && risk > 0 && reward > 0)) return 'levels';
   const pct = 100 * risk / base;
   const tol = EPS * 32 * Math.max(Math.abs(e1), Math.abs(e2), Math.abs(sl), Math.abs(tp1));
   const pct_tol = 100 * tol / base;
@@ -169,11 +169,11 @@ function zone_reason(e1, e2, sl, tp1, cfg) {
   return (r === 0 || reward + tol * Math.max(1, r) >= r * risk) ? '' : 'rrr';
 }
 function display_zones(p, cfg) {
-  const main = zone_eligible(p.e1, p.e2, p.sl, p.targets.length ? p.targets[0] : null, cfg);
+  const main = zone_eligible(p.e1, p.e2, p.sl, p.targets.length ? p.targets[0] : null, cfg, p.single);
   if (p.kind !== 7) return [main, false];
   const primary = cfg.lightning_bolt_prz !== 'PRZ 2 Only', early = cfg.lightning_bolt_prz !== 'PRZ Only';
   if (p.chosen) return [main && (p.chosen === 2 ? early : primary), false];
-  return [main && primary, early && zone_eligible(p.early1, p.early2, p.early_sl, p.primary1, cfg)];
+  return [main && primary, early && zone_eligible(p.early1, p.early2, p.early_sl, p.primary1, cfg, p.single)];
 }
 function display_pattern(p, cfg) {
   const [main, alt] = display_zones(p, cfg);
@@ -255,9 +255,14 @@ function stop_price(e1, e2, support_low, cfg, kind, origin, span, r2, atr) {
   const up = v => t ? Math.ceil(v / t - EPS * 8 * Math.max(1, Math.abs(v / t))) * t : v;
   if (cfg.stop_loss_method === 'Adaptive ATR') return atr != null && atr > 0 ? down(e2 - .5 * atr) : NaN;
   if (kind === 5 || kind === 6) return cfg.price(origin - 2 * span);
+  if (cfg.stop_loss_method === 'E2 as SL') return e2;
+  if (cfg.stop_loss_method === 'Fibonacci') {
+    const ratio = BOLT_FIB.find(v => v > r2 + 1e-10);
+    return ratio != null && origin != null && span != null ? origin - ratio * span : NaN;
+  }
   const w = e1 - e2, pct = pyRound10(100 * w / Math.abs(e2)), floor = e2 - .01 * Math.abs(e2);
-  let base = cfg.price(Math.min(e2 - w * (pct <= 4 ? .5 : pct < 10 ? .4 : .333), floor));
-  if (base > floor) base = down(floor);
+  let base = pct <= 1 ? cfg.price(e2 - w) : cfg.price(Math.min(e2 - w * (pct <= 4 ? .5 : pct < 10 ? .4 : .333), floor));
+  if (pct > 1 && base > floor) base = down(floor);
   if (cfg.stop_loss_method !== 'Below OBs' || support_low == null || support_low >= base || origin == null) return base;
   let ratio = null;
   if (kind === 7) {
@@ -265,7 +270,7 @@ function stop_price(e1, e2, support_low, cfg, kind, origin, span, r2, atr) {
     ratio = (0 <= j && j < BOLT_FIB.length - 1) ? BOLT_FIB[j + 1] : null;
   } else if (kind === 1 || ((kind === 0 || kind === 4) && r2 === 1)) ratio = 1.13;
   else if (kind === 2 || ((kind === 0 || kind === 4) && r2 === 1.272)) ratio = 1.414;
-  else if (kind === 3) ratio = 1.5;
+  else if (kind === 3) ratio = 1.618;
   if (ratio == null) return base;
   const cap = origin - ratio * span;
   if (cap >= base) return base;
@@ -629,16 +634,16 @@ class Engine {
     if (!was_hit || !p.strength_window_ended) this.update_trend(p, i, was_hit);
     update_macd(p, c, this.mac[i], this.mac_opposite[i]);
     if (!was_hit) {
-      p.fvg_zone = this.matching_gap(p.e1, p.e2, p.hit ? this.previous_gaps : this.gaps);
+      p.fvg_zone = this.matching_gap((p.kind === 5 || p.kind === 6) ? p.primary1 : p.e1, p.e2, p.hit ? this.previous_gaps : this.gaps);
       p.early_fvg_zone = (!p.hit && p.early1 != null) ? this.matching_gap(p.early1, p.early2, this.gaps) : null;
     }
-    p.support = this.support(p.e1, p.e2);
+    p.support = this.support((p.kind === 5 || p.kind === 6) ? p.primary1 : p.e1, p.e2);
     if (p.hit) {
       const later = was_hit && i > p.di, prev = p.best_tp;
       const prior_recovery = p.recovery, prior_second = p.second;
       const trail = prev ? p.trail(cfg) : null;
       if (original_stop_hit(p, c, cfg)) {
-        p.second = true;
+        p.second = !p.single;
         const px = cfg.stop_loss_type === 'Touch' ? p.sl : c.close, g = p.gain(px);
         p.finish(i, `SL hit (${pct2(g)})`, g, cfg.stop_loss_type === 'Touch' ? Math.min(c.open, p.sl) : c.close);
       } else if (later && trail != null && c.low <= trail) {
@@ -646,8 +651,8 @@ class Engine {
       } else if (later && cfg.entry1_as_target && prior_recovery && prev === 0 && c.low <= p.e2) {
         p.finish(i, 'Closed after entry 1 target (0%)', 0, Math.min(c.open, p.e2));
       } else {
-        if (c.low <= p.e2) p.second = true;
-        if (p.e2 <= c.low && c.low <= p.e1 && (p.dl == null || c.low <= p.dl)) {
+        if (!p.single && c.low <= p.e2) p.second = true;
+        if (p.e2 <= c.low && c.low <= ((p.kind === 5 || p.kind === 6) ? p.primary1 : p.e1) && (p.dl == null || c.low <= p.dl)) {
           p.dl = c.low;
           p.xd = p.kind !== 7 && divergence(p.x, p.rx, c.low, this.rsi[i]);
           p.bd = divergence(p.b, p.rb, c.low, this.rsi[i]);
@@ -685,7 +690,7 @@ class Engine {
     const ob = this.support(e1, e2), sl = stop_price(e1, e2, this.stop_support(e1, e2), cfg, kind, origin, span, r2, atr);
     const crab = kind === 5 || kind === 6;
     const gate = crab ? s.a - 1.272 * (s.a - x) : s.c - cfg.prospective_threshold * (s.c - s.b);
-    if (!(this.positive(sl) && sl < e2)) return;
+    if (!(this.positive(sl) && sl <= e2)) return;
     const pool = alternative ? this.extra_x : this.active;
     const duplicate = pool.find(p => p.kind === kind && p.bi === s.bi && p.ci === s.ci && (!alternative || p.xi === xi)) || null;
     if (duplicate !== null) {
@@ -699,13 +704,15 @@ class Engine {
     p.primary1 = e1; p.primary2 = e2;
     p.xb = kind !== 7 && xi != null && divergence(x, rx, s.b, s.rb);
     p.fib_accurate = fibonacci_accurate(p);
+    p.single = !crab && cfg.stop_loss_method === 'E2 as SL';
+    if (crab && cfg.crab_entry === '1.902') { p.single = true; p.targets = [e1].concat(p.targets.slice(0, 6)); p.e1 = e2; }
     if (kind === 7) {
       const span_t = s.ci - s.ai;
       p.fixed_d = s.bi + span_t; p.time_end = s.bi + Math.floor(1.382 * span_t + .5) + 4;
       const alt1 = cfg.price(s.c - 1.272 * (s.a - s.b)), alt2 = cfg.price(s.c - 1.618 * (s.a - s.b));
       if (alt1 > alt2 && this.positive(alt1) && this.positive(alt2) && alt1 < e1) {
         const sl2 = stop_price(alt1, alt2, this.stop_support(alt1, alt2), cfg, 7, s.c, s.a - s.b, 1.618, atr);
-        if (this.positive(sl2) && sl2 < alt2) { p.early1 = alt1; p.early2 = alt2; p.early_sl = sl2; }
+        if (this.positive(sl2) && sl2 <= alt2) { p.early1 = alt1; p.early2 = alt2; p.early_sl = sl2; }
       }
     }
     if (this.h[i] < p.c && this.update(p, i)) {
@@ -985,7 +992,7 @@ function replay(candles, cfg, opts) {
 const APEX = { NEAR_PCT: 0.6, STOP_TARGET: 4 };
 
 const HSI = { NAMES, STATUSES, Settings, Engine, Result, Pattern, scan, display_zones, display_pattern, zone_eligible,
-  zone_reason, status_visible, fib_error, fibonacci_accurate, replay, atrPct, volRatio, stop_price, makePrice, validCandle, APEX, version: 'V47-js-1' };
+  zone_reason, status_visible, fib_error, fibonacci_accurate, replay, atrPct, volRatio, stop_price, makePrice, validCandle, APEX, version: 'V50-js-1' };
 if (typeof module !== 'undefined' && module.exports) module.exports = HSI;
 else root.HSI = HSI;
 })(typeof self !== 'undefined' ? self : this);
