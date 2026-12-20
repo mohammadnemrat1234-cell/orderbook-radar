@@ -1461,6 +1461,7 @@ def refresh_remote_settings(force=False):
         try: j = http_json(SETTINGS_RAW + f'?t={int(time.time())}', timeout=15)
         except Exception as e: log(f'website settings not readable ({e}) — keeping current settings'); return
     v = _validated(j or {})
+    if OVERRIDES: v.update(OVERRIDES)             # changed from the admin group and not yet saved on GitHub
     if v == _remote_last: return
     global _qual_reset
     first = _remote_last is None; _remote_last = v
@@ -2220,7 +2221,7 @@ def sellable(sym, q, price):
 
 def tg_private(text):
     global TRADE_CHAT_ID
-    if not TRADE_CHAT_ID:
+    if not TRADE_CHAT_ID and (_admin is None or not _admin.is_alive()):
         try:
             ups = http_json(f'https://api.telegram.org/bot{BOT_TOKEN}/getUpdates?allowed_updates=%5B%22message%22%5D')
             ids = [u['message']['chat']['id'] for u in ups.get('result', []) if u.get('message', {}).get('chat', {}).get('type') == 'private']
@@ -2484,6 +2485,150 @@ def ensure_trader(state):
         _trader.start(); log('Real-trading manager running')
 
 
+# ---------------- Admin group: edit the channel settings from a private Telegram group ----------------
+# The owner (the private chat that gets the bot's notices) adds the bot to a private group and sends /admin there.
+# Everyone in that group can then open /settings and change the filters with buttons; every change is announced
+# in the group (who, what, old -> new, time). Changes take effect at once; with GH_TOKEN in Colab they are also
+# saved to docs/settings.json so the website shows the same values.
+GH_TOKEN = os.environ.get('GH_TOKEN', '')
+OVERRIDES = {}          # settings changed from the admin group (kept until they are saved on GitHub)
+_admin = None
+
+def tg_api(method, payload, timeout=20):
+    return http_json(f'https://api.telegram.org/bot{BOT_TOKEN}/{method}', json.dumps(payload).encode(),
+                     headers={'Content-Type': 'application/json'}, timeout=timeout)
+
+def admin_values():
+    return {'channel_on': CHANNEL_ON, 'min_strength': MIN_STRENGTH, 'minimum_rrr': MINIMUM_RRR, 'min_stop_loss': MIN_STOP_LOSS,
+            'max_stop_loss': MAX_STOP_LOSS, 'timeframes': list(TIMEFRAMES), 'patterns': list(VISIBLE_PATTERNS or [n for n in NAMES if n != 'Lightning Bolt'])}
+
+def admin_text():
+    v = admin_values()
+    return ('⚙️ إعدادات القناة (اضغط لتغييرها)\n'
+            f'📡 القناة: {"تعمل ✅" if v["channel_on"] else "متوقفة ⛔"}\n'
+            f'💪 أقل قوة: {v["min_strength"]}/8\n'
+            f'⚖️ أقل عائد/مخاطرة: {v["minimum_rrr"]}\n'
+            f'🛑 الستوب: {v["min_stop_loss"]:g}% – {v["max_stop_loss"]:g}%\n'
+            f'⏱️ الفريمات: {" ".join(v["timeframes"])}\n'
+            f'🧩 النماذج: {len(v["patterns"])}\n'
+            + ('' if GH_TOKEN else '\nℹ️ التعديل يطبَّق على القناة فوراً؛ صفحة الإعدادات بالموقع تتحدث بعد إضافة GH_TOKEN في كولاب.'))
+
+def admin_kb():
+    v = admin_values(); ck = lambda on: '✅ ' if on else ''
+    kb = [[{'text': ('⛔ أوقف القناة' if v['channel_on'] else '▶️ شغّل القناة'), 'callback_data': 's:ch'}]]
+    kb.append([{'text': ck(v['min_strength'] == k) + str(k), 'callback_data': f's:ms:{k}'} for k in range(0, 5)])
+    kb.append([{'text': ck(v['min_strength'] == k) + str(k), 'callback_data': f's:ms:{k}'} for k in range(5, 9)])
+    kb.append([{'text': ck(v['minimum_rrr'] == r) + ('أي' if r == 'All Ratios' else r), 'callback_data': f's:rr:{r}'} for r in ('All Ratios', '1:1', '1.5:1', '2:1', '3:1')])
+    kb.append([{'text': ck(v['min_stop_loss'] == a and v['max_stop_loss'] == b) + f'{a:g}-{b:g}%', 'callback_data': f's:sl:{a:g}-{b:g}'} for a, b in ((1, 3), (1, 4), (2, 4), (1, 5))])
+    kb.append([{'text': ('✅ ' if tf in v['timeframes'] else '⬜ ') + tf, 'callback_data': f's:tf:{tf}'} for tf in ('30m', '1h', '2h', '4h')])
+    pats = [n for n in NAMES if n != 'Lightning Bolt']
+    kb.append([{'text': ('✅ ' if n in v['patterns'] else '⬜ ') + n, 'callback_data': f's:pt:{n}'} for n in pats[:4]])
+    kb.append([{'text': ('✅ ' if n in v['patterns'] else '⬜ ') + n, 'callback_data': f's:pt:{n}'} for n in pats[4:]])
+    kb.append([{'text': '🔄 تحديث', 'callback_data': 's:rf'}])
+    return {'inline_keyboard': kb}
+
+def gh_save_settings(changes, who):
+    """Write the changed keys into docs/settings.json on GitHub (needs GH_TOKEN). Returns True on success."""
+    if not GH_TOKEN: return False
+    import base64
+    h = {'Authorization': f'Bearer {GH_TOKEN}', 'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json'}
+    for _ in range(3):
+        try:
+            cur = http_json(SETTINGS_API, headers=h, timeout=15)
+            j = json.loads(base64.b64decode(cur['content']).decode())
+            j.update(changes); j['updated'] = datetime.now(GMT3).strftime('%Y-%m-%dT%H:%M:%S+03:00')
+            body = {'message': f'settings from the admin group ({who})', 'sha': cur['sha'],
+                    'content': base64.b64encode((json.dumps(j, ensure_ascii=False, indent=2) + '\n').encode()).decode()}
+            req = urllib.request.Request(SETTINGS_API, data=json.dumps(body).encode(), headers=dict(h, **{'User-Agent': 'harmonic-bot'}), method='PUT')
+            urllib.request.urlopen(req, timeout=20).read()
+            return True
+        except Exception as e:
+            log(f'settings.json save failed ({e})'); time.sleep(2)
+    return False
+
+def admin_apply(state, data, who):
+    """data = callback payload. Returns (label, old, new) or None."""
+    v = admin_values(); kind, _, arg = data[2:].partition(':')
+    if kind == 'ch': ch = {'channel_on': not v['channel_on']}; lab = ('القناة', 'تعمل' if v['channel_on'] else 'متوقفة', 'متوقفة' if v['channel_on'] else 'تعمل')
+    elif kind == 'ms': ch = {'min_strength': int(arg)}; lab = ('أقل قوة', f'{v["min_strength"]}/8', f'{arg}/8')
+    elif kind == 'rr': ch = {'minimum_rrr': arg}; lab = ('أقل عائد/مخاطرة', v['minimum_rrr'], arg)
+    elif kind == 'sl':
+        a, b = (float(x) for x in arg.split('-')); ch = {'min_stop_loss': a, 'max_stop_loss': b}
+        lab = ('الستوب', f'{v["min_stop_loss"]:g}-{v["max_stop_loss"]:g}%', f'{a:g}-{b:g}%')
+    elif kind == 'tf':
+        tfs = [t for t in ('30m', '1h', '2h', '4h', '5m', '15m') if (t in v['timeframes']) != (t == arg)]
+        if not tfs: return None
+        tfs = [t for t in ALLOWED_TFS if t in tfs]; ch = {'timeframes': tfs}; lab = ('الفريمات', ' '.join(v['timeframes']), ' '.join(tfs))
+    elif kind == 'pt':
+        pats = [n for n in NAMES if (n in v['patterns']) != (n == arg) and n != 'Lightning Bolt']
+        if not pats: return None
+        ch = {'patterns': pats}; lab = (f'النموذج {arg}', 'مفعّل' if arg in v['patterns'] else 'موقوف', 'موقوف' if arg in v['patterns'] else 'مفعّل')
+    else: return None
+    with LOCK:
+        OVERRIDES.update(ch); state['overrides'] = dict(OVERRIDES)
+    save_state(state)
+    refresh_remote_settings(force=True)                 # applies at once (overrides win over the website file)
+    if gh_save_settings(ch, who):
+        with LOCK:
+            for k in ch: OVERRIDES.pop(k, None)
+            state['overrides'] = dict(OVERRIDES)
+        save_state(state)
+    return lab
+
+def admin_loop(state):
+    global TRADE_CHAT_ID
+    off = state.get('upd_offset', 0)
+    while True:
+        if not is_current(): return
+        try:
+            ups = http_json(f'https://api.telegram.org/bot{BOT_TOKEN}/getUpdates?timeout=25&offset={off}&allowed_updates='
+                            + urllib.parse.quote(json.dumps(['message', 'callback_query'])), timeout=40).get('result', [])
+        except Exception as e:
+            log(f'admin updates: {e}'); time.sleep(5); continue
+        for u in ups:
+            off = u['update_id'] + 1; state['upd_offset'] = off
+            try:
+                m = u.get('message')
+                if m:
+                    chat, frm, txt = m['chat'], m.get('from', {}), (m.get('text') or '').strip()
+                    if chat['type'] == 'private' and not TRADE_CHAT_ID:
+                        TRADE_CHAT_ID = str(chat['id']); log(f'Owner private chat: {TRADE_CHAT_ID}')
+                    cmd = txt.split('@')[0].split()[0].lower() if txt.startswith('/') else ''
+                    if cmd == '/admin' and chat['type'] in ('group', 'supergroup'):
+                        code = txt.split()[1] if len(txt.split()) > 1 else ''
+                        if code and code == state.get('admin_code'):
+                            state['admin_chat'] = chat['id']; save_state(state)
+                            tg_api('sendMessage', {'chat_id': chat['id'], 'text': '✅ تم اعتماد هذا القروب لإدارة إعدادات القناة.\nأي عضو هنا يقدر يكتب /settings ويعدّل، وكل تعديل يظهر هنا.'})
+                            log(f'Admin group set: {chat.get("title")} ({chat["id"]})')
+                        else:
+                            tg_api('sendMessage', {'chat_id': chat['id'], 'text': '⛔ رقم التحقق غير صحيح. الرقم موجود فقط في سجل كولاب عند صاحب البوت: /admin الرقم'})
+                    elif cmd in ('/settings', '/الاعدادات') and chat['id'] == state.get('admin_chat'):
+                        tg_api('sendMessage', {'chat_id': chat['id'], 'text': admin_text(), 'reply_markup': admin_kb()})
+                    elif cmd == '/start' and chat['type'] == 'private':
+                        tg_api('sendMessage', {'chat_id': chat['id'], 'text': '👋 أهلاً — هذا بوت قناة إشارات الهارمونيك.'})
+                q = u.get('callback_query')
+                if q:
+                    msg = q.get('message') or {}; chat_id = msg.get('chat', {}).get('id'); frm = q.get('from', {})
+                    if chat_id != state.get('admin_chat') or not str(q.get('data', '')).startswith('s:'):
+                        tg_api('answerCallbackQuery', {'callback_query_id': q['id'], 'text': 'غير مسموح'}); continue
+                    who = (frm.get('first_name', '') + ' ' + frm.get('last_name', '')).strip() or frm.get('username', '?')
+                    lab = None if q['data'] == 's:rf' else admin_apply(state, q['data'], who)
+                    tg_api('answerCallbackQuery', {'callback_query_id': q['id'], 'text': 'تم ✅' if lab else ''})
+                    try: tg_api('editMessageText', {'chat_id': chat_id, 'message_id': msg['message_id'], 'text': admin_text(), 'reply_markup': admin_kb()})
+                    except Exception: pass
+                    if lab:
+                        tg_api('sendMessage', {'chat_id': chat_id, 'text': f'✏️ {who} غيّر {lab[0]}: {lab[1]} ← {lab[2]}\n{time_line(int(time.time() * 1000))}'})
+                        log(f'ADMIN {who}: {lab[0]} {lab[1]} -> {lab[2]}')
+            except Exception as e:
+                log(f'admin update error: {e!r}')
+        if ups: save_state(state)
+
+def ensure_admin(state):
+    global _admin
+    if _admin is None or not _admin.is_alive():
+        _admin = threading.Thread(target=admin_loop, args=(state,), daemon=True, name='admin-group')
+        _admin.start()
+
 # ---------------- Main (self-healing) ----------------
 _monitor = None
 def ensure_monitor(state):
@@ -2524,6 +2669,13 @@ def run_bot(first=True):
     TRADING_READY = trading_startup_check()
     ensure_trader(state)
     ensure_monitor(state)
+    OVERRIDES.update(state.get('overrides') or {})
+    if not state.get('admin_code'):
+        import secrets; state['admin_code'] = f'{secrets.randbelow(900000) + 100000}'; save_state(state)
+    log(f"ADMIN GROUP CODE: {state['admin_code']}  -> in your private Telegram group send:  /admin {state['admin_code']}"
+        + (f"  (current admin group: {state['admin_chat']})" if state.get('admin_chat') else ''))
+    if OVERRIDES: refresh_remote_settings(force=True)
+    ensure_admin(state)
     log(f'Start-up scan: also sending still-valid signals from the last {CATCHUP_HOURS_ON_START} hours (missed while down)')
     now_ms = int(time.time() * 1000)
     last_done = {tf: ((now_ms - 4000) // TF_MS[tf]) * TF_MS[tf] for tf in TIMEFRAMES}   # before the (long) start-up scan
@@ -2547,7 +2699,7 @@ def run_bot(first=True):
             step = min(TF_MS[tf] for tf in tfs)
             wake = (now_ms // step + 1) * step + 4000
             while time.time() * 1000 < wake:
-                ensure_monitor(state); ensure_trader(state)
+                ensure_monitor(state); ensure_trader(state); ensure_admin(state)
                 time.sleep(max(1, min(30, (wake - time.time() * 1000) / 1000)))
             continue
         if time.time() - last_info > 12 * 3600:
