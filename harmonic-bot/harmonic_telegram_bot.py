@@ -1224,7 +1224,6 @@ MIN_STOP_LOSS, MAX_STOP_LOSS = 1.0, 4.0   # % from the average entry (or the sin
 MINIMUM_RRR = '1.5:1'
 APEX_NEAR_PCT = 0.6                  # near-entry APEX zone: ENTRY 1 < price <= ENTRY 1 * 1.006
 APEX_STOP_TARGET = 4                 # no more APEX once price reaches T4 before entry
-BOLT_OFF = True                      # no Lightning Bolt notifications at all (Mohammad, 21-12-2026)
 CALCULATED_BARS, LOOKBACK = 800, 400   # Historical Calculation / Historical Search (Suhaib, 21-12-2026)
 GMT3 = timezone(timedelta(hours=3))  # every time in the channel is GMT+3
 POLL_SEC = 15                        # live price check interval
@@ -1801,7 +1800,7 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS, cyc=None):
     curq = []
     for r in res.records():
         if r['category'] != 'Prospective' or r['formed_bar'] is None or r['direction'] != 'Bullish': continue
-        if r['kind'] == 7 and BOLT_OFF: continue          # Lightning Bolt notifications are switched off
+        if r['kind'] == 7 and bolt_off(): continue          # Lightning Bolt notifications are switched off
         key = alert_key(sym, tf, r['direction'], r['name'], r['x_time'], r['a_time'], r['b_time'], r['c_time'])
         curq.append(key)
         fresh = r['formed_bar'] >= last - (catchup - 1)
@@ -2051,7 +2050,7 @@ def monitor_once(state):
     for k, tr in live.items():
         try:
             legacy_fix(tr); tr.setdefault('events', [])
-            if BOLT_OFF and (tr.get('kind') == 7 or tr.get('name') == 'Lightning Bolt'):
+            if bolt_off() and (tr.get('kind') == 7 or tr.get('name') == 'Lightning Bolt'):
                 tr['state'] = 'done'; tr['frozen'] = True; tr['reason'] = 'Lightning Bolt notifications switched off'
             s_items, s_frozen, s_det = tr.get('items'), tr.get('frozen'), tr.get('det_msg')
             if tr['state'] == 'done': pass
@@ -2500,48 +2499,56 @@ def tg_api(method, payload, timeout=20):
 
 def admin_values():
     return {'channel_on': CHANNEL_ON, 'min_strength': MIN_STRENGTH, 'minimum_rrr': MINIMUM_RRR, 'min_stop_loss': MIN_STOP_LOSS,
-            'max_stop_loss': MAX_STOP_LOSS, 'timeframes': list(TIMEFRAMES), 'patterns': list(VISIBLE_PATTERNS or [n for n in NAMES if n != 'Lightning Bolt'])}
+            'max_stop_loss': MAX_STOP_LOSS, 'timeframes': list(TIMEFRAMES), 'patterns': list(VISIBLE_PATTERNS or NAMES),
+            'prospective_threshold': PROSPECTIVE_THRESHOLD, 'upgrade_alerts': STRENGTH_ALERTS, 'apex_near_pct': APEX_NEAR_PCT,
+            'apex_stop_target': APEX_STOP_TARGET, 'catchup_hours': CATCHUP_HOURS_ON_START}
+
+def bolt_off():
+    return 'Lightning Bolt' not in (VISIBLE_PATTERNS or NAMES)
 
 def admin_text():
     v = admin_values()
-    return ('⚙️ إعدادات القناة (اضغط لتغييرها)\n'
+    return ('⚙️ لوحة إعدادات القناة — للمشرفين فقط\n'
+            '(اضغط أي زر للتغيير، ويطبَّق فوراً على الإشارات الجديدة)\n\n'
             f'📡 القناة: {"تعمل ✅" if v["channel_on"] else "متوقفة ⛔"}\n'
             f'💪 أقل قوة: {v["min_strength"]}/8\n'
-            f'⚖️ أقل عائد/مخاطرة: {v["minimum_rrr"]}\n'
+            f'⚖️ أقل عائد/مخاطرة: {"أي نسبة" if v["minimum_rrr"] == "All Ratios" else v["minimum_rrr"]}\n'
             f'🛑 الستوب: {v["min_stop_loss"]:g}% – {v["max_stop_loss"]:g}%\n'
             f'⏱️ الفريمات: {" ".join(v["timeframes"])}\n'
-            f'🧩 النماذج: {len(v["patterns"])}\n'
-            + ('' if GH_TOKEN else '\nℹ️ التعديل يطبَّق على القناة فوراً؛ صفحة الإعدادات بالموقع تتحدث بعد إضافة GH_TOKEN في كولاب.'))
+            f'🧩 النماذج: {len(v["patterns"])}/8\n'
+            f'🎯 Threshold: {v["prospective_threshold"]:g}\n'
+            f'🔔 APEX: عند {v["apex_near_pct"]:g}% فوق الدخول · يتوقف عند T{v["apex_stop_target"]}\n'
+            f'📈 تنبيهات تغيّر القوة: {"نعم" if v["upgrade_alerts"] else "لا"}\n'
+            f'⏪ الإشارات الفائتة عند التشغيل: آخر {v["catchup_hours"]:g} ساعات\n'
+            f'\n{time_line(int(time.time() * 1000))}')
 
 def admin_kb():
     v = admin_values(); ck = lambda on: '✅ ' if on else ''
-    kb = [[{'text': ('⛔ أوقف القناة' if v['channel_on'] else '▶️ شغّل القناة'), 'callback_data': 's:ch'}]]
+    H = lambda t: [{'text': f'━━ {t} ━━', 'callback_data': 's:nop'}]
+    kb = [[{'text': ('⛔ أوقف إرسال الإشارات' if v['channel_on'] else '▶️ شغّل إرسال الإشارات'), 'callback_data': 's:ch'}]]
+    kb.append(H('💪 أقل قوة للنموذج'))
     kb.append([{'text': ck(v['min_strength'] == k) + str(k), 'callback_data': f's:ms:{k}'} for k in range(0, 5)])
     kb.append([{'text': ck(v['min_strength'] == k) + str(k), 'callback_data': f's:ms:{k}'} for k in range(5, 9)])
-    kb.append([{'text': ck(v['minimum_rrr'] == r) + ('أي' if r == 'All Ratios' else r), 'callback_data': f's:rr:{r}'} for r in ('All Ratios', '1:1', '1.5:1', '2:1', '3:1')])
-    kb.append([{'text': ck(v['min_stop_loss'] == a and v['max_stop_loss'] == b) + f'{a:g}-{b:g}%', 'callback_data': f's:sl:{a:g}-{b:g}'} for a, b in ((1, 3), (1, 4), (2, 4), (1, 5))])
+    kb.append(H('⚖️ أقل عائد/مخاطرة'))
+    kb.append([{'text': ck(v['minimum_rrr'] == r) + ('أي' if r == 'All Ratios' else r), 'callback_data': f's:rr:{r}'} for r in ('All Ratios', '1:1', '1.5:1')])
+    kb.append([{'text': ck(v['minimum_rrr'] == r) + r, 'callback_data': f's:rr:{r}'} for r in ('2:1', '2.5:1', '3:1')])
+    kb.append(H('🛑 نسبة الستوب'))
+    kb.append([{'text': ck(v['min_stop_loss'] == a and v['max_stop_loss'] == b) + f'{a:g}-{b:g}%', 'callback_data': f's:sl:{a:g}-{b:g}'} for a, b in ((1, 3), (1, 4), (2, 4), (1, 5), (0, 30))])
+    kb.append(H('⏱️ الفريمات'))
     kb.append([{'text': ('✅ ' if tf in v['timeframes'] else '⬜ ') + tf, 'callback_data': f's:tf:{tf}'} for tf in ('30m', '1h', '2h', '4h')])
-    pats = [n for n in NAMES if n != 'Lightning Bolt']
-    kb.append([{'text': ('✅ ' if n in v['patterns'] else '⬜ ') + n, 'callback_data': f's:pt:{n}'} for n in pats[:4]])
-    kb.append([{'text': ('✅ ' if n in v['patterns'] else '⬜ ') + n, 'callback_data': f's:pt:{n}'} for n in pats[4:]])
-    kb.append([{'text': '🔄 تحديث', 'callback_data': 's:rf'}, {'text': '🌐 افتح الموقع', 'url': SITE_URL}])
+    kb.append(H('🧩 النماذج'))
+    kb.append([{'text': ('✅ ' if n in v['patterns'] else '⬜ ') + n, 'callback_data': f's:pt:{n}'} for n in NAMES[:4]])
+    kb.append([{'text': ('✅ ' if n in v['patterns'] else '⬜ ') + n, 'callback_data': f's:pt:{n}'} for n in NAMES[4:]])
+    kb.append(H('🎯 Threshold (متى يظهر النموذج)'))
+    kb.append([{'text': ck(v['prospective_threshold'] == t) + f'{t:g}', 'callback_data': f's:th:{t:g}'} for t in (0.618, 0.886, 1.0, 1.13)])
+    kb.append(H('🔔 تنبيه APEX'))
+    kb.append([{'text': ck(v['apex_near_pct'] == a) + f'{a:g}%', 'callback_data': f's:an:{a:g}'} for a in (0.3, 0.6, 1.0, 1.5)])
+    kb.append([{'text': ck(v['apex_stop_target'] == k) + f'حتى T{k}', 'callback_data': f's:at:{k}'} for k in (2, 3, 4, 5)])
+    kb.append(H('📈 تنبيهات وإعادة تشغيل'))
+    kb.append([{'text': ('✅ ' if v['upgrade_alerts'] else '⬜ ') + 'تنبيهات تغيّر القوة', 'callback_data': 's:ua'}])
+    kb.append([{'text': ck(v['catchup_hours'] == h) + f'فائتة {h:g} س', 'callback_data': f's:cu:{h:g}'} for h in (0, 1, 3, 6)])
+    kb.append([{'text': '🔄 تحديث اللوحة', 'callback_data': 's:rf'}, {'text': '🌐 افتح الموقع', 'url': SITE_URL}])
     return {'inline_keyboard': kb}
-
-QUICK_KB = {'keyboard': [[{'text': '🌐 الموقع'}, {'text': '⚙️ الإعدادات'}]], 'resize_keyboard': True, 'is_persistent': True}
-
-def admin_setup(chat_id):
-    """Ready-made controls in the admin group: settings panel (pinned), quick keyboard at the bottom, / commands."""
-    r = tg_api('sendMessage', {'chat_id': chat_id, 'text': admin_text(), 'reply_markup': admin_kb()})
-    try: tg_api('pinChatMessage', {'chat_id': chat_id, 'message_id': r['result']['message_id'], 'disable_notification': True})
-    except Exception as e: log(f'pin failed (make the bot an admin of the group to pin): {e}')
-    try: tg_api('sendMessage', {'chat_id': chat_id, 'text': '⌨️ الأزرار السريعة جاهزة تحت: 🌐 الموقع · ⚙️ الإعدادات', 'reply_markup': QUICK_KB})
-    except Exception as e: log(f'quick keyboard: {e}')
-    try: tg_api('setMyCommands', {'commands': [{'command': 'settings', 'description': 'إعدادات القناة'}, {'command': 'site', 'description': 'فتح الموقع'}],
-                                  'scope': {'type': 'chat', 'chat_id': chat_id}})
-    except Exception as e: log(f'commands: {e}')
-
-def site_msg(chat_id):
-    tg_api('sendMessage', {'chat_id': chat_id, 'text': '🌐 موقع الإشارات', 'reply_markup': {'inline_keyboard': [[{'text': '🌐 افتح الموقع', 'url': SITE_URL}]]}})
 
 def gh_save_settings(changes, who):
     """Write the changed keys into docs/settings.json on GitHub (needs GH_TOKEN). Returns True on success."""
@@ -2553,7 +2560,7 @@ def gh_save_settings(changes, who):
             cur = http_json(SETTINGS_API, headers=h, timeout=15)
             j = json.loads(base64.b64decode(cur['content']).decode())
             j.update(changes); j['updated'] = datetime.now(GMT3).strftime('%Y-%m-%dT%H:%M:%S+03:00')
-            body = {'message': f'settings from the admin group ({who})', 'sha': cur['sha'],
+            body = {'message': f'settings from Telegram ({who})', 'sha': cur['sha'],
                     'content': base64.b64encode((json.dumps(j, ensure_ascii=False, indent=2) + '\n').encode()).decode()}
             req = urllib.request.Request(SETTINGS_API, data=json.dumps(body).encode(), headers=dict(h, **{'User-Agent': 'harmonic-bot'}), method='PUT')
             urllib.request.urlopen(req, timeout=20).read()
@@ -2565,21 +2572,28 @@ def gh_save_settings(changes, who):
 def admin_apply(state, data, who):
     """data = callback payload. Returns (label, old, new) or None."""
     v = admin_values(); kind, _, arg = data[2:].partition(':')
-    if kind == 'ch': ch = {'channel_on': not v['channel_on']}; lab = ('القناة', 'تعمل' if v['channel_on'] else 'متوقفة', 'متوقفة' if v['channel_on'] else 'تعمل')
+    yn = lambda b: 'نعم' if b else 'لا'
+    if kind == 'ch': ch = {'channel_on': not v['channel_on']}; lab = ('إرسال الإشارات', 'يعمل' if v['channel_on'] else 'متوقف', 'متوقف' if v['channel_on'] else 'يعمل')
     elif kind == 'ms': ch = {'min_strength': int(arg)}; lab = ('أقل قوة', f'{v["min_strength"]}/8', f'{arg}/8')
     elif kind == 'rr': ch = {'minimum_rrr': arg}; lab = ('أقل عائد/مخاطرة', v['minimum_rrr'], arg)
     elif kind == 'sl':
         a, b = (float(x) for x in arg.split('-')); ch = {'min_stop_loss': a, 'max_stop_loss': b}
         lab = ('الستوب', f'{v["min_stop_loss"]:g}-{v["max_stop_loss"]:g}%', f'{a:g}-{b:g}%')
     elif kind == 'tf':
-        tfs = [t for t in ('30m', '1h', '2h', '4h', '5m', '15m') if (t in v['timeframes']) != (t == arg)]
+        tfs = [t for t in ALLOWED_TFS if (t in v['timeframes']) != (t == arg)]
         if not tfs: return None
-        tfs = [t for t in ALLOWED_TFS if t in tfs]; ch = {'timeframes': tfs}; lab = ('الفريمات', ' '.join(v['timeframes']), ' '.join(tfs))
+        ch = {'timeframes': tfs}; lab = ('الفريمات', ' '.join(v['timeframes']), ' '.join(tfs))
     elif kind == 'pt':
-        pats = [n for n in NAMES if (n in v['patterns']) != (n == arg) and n != 'Lightning Bolt']
+        pats = [n for n in NAMES if (n in v['patterns']) != (n == arg)]
         if not pats: return None
-        ch = {'patterns': pats}; lab = (f'النموذج {arg}', 'مفعّل' if arg in v['patterns'] else 'موقوف', 'موقوف' if arg in v['patterns'] else 'مفعّل')
+        ch = {'patterns': pats}; lab = (f'نموذج {arg}', 'مفعّل' if arg in v['patterns'] else 'موقوف', 'موقوف' if arg in v['patterns'] else 'مفعّل')
+    elif kind == 'th': ch = {'prospective_threshold': float(arg)}; lab = ('Threshold', f'{v["prospective_threshold"]:g}', arg)
+    elif kind == 'an': ch = {'apex_near_pct': float(arg)}; lab = ('مسافة APEX', f'{v["apex_near_pct"]:g}%', f'{arg}%')
+    elif kind == 'at': ch = {'apex_stop_target': int(arg)}; lab = ('توقف APEX', f'T{v["apex_stop_target"]}', f'T{arg}')
+    elif kind == 'ua': ch = {'upgrade_alerts': not v['upgrade_alerts']}; lab = ('تنبيهات تغيّر القوة', yn(v['upgrade_alerts']), yn(not v['upgrade_alerts']))
+    elif kind == 'cu': ch = {'catchup_hours': float(arg)}; lab = ('الإشارات الفائتة', f'{v["catchup_hours"]:g} س', f'{arg} س')
     else: return None
+    if lab[1] == lab[2]: return None
     with LOCK:
         OVERRIDES.update(ch); state['overrides'] = dict(OVERRIDES)
     save_state(state)
@@ -2591,52 +2605,75 @@ def admin_apply(state, data, who):
         save_state(state)
     return lab
 
+_chan_admins = {'at': 0, 'ids': set()}
+def channel_admin_ids():
+    """User ids of the channel's admins (only they may press the settings buttons). Cached 10 minutes."""
+    if time.time() - _chan_admins['at'] > 600:
+        try:
+            r = tg_api('getChatAdministrators', {'chat_id': CHAT_ID})
+            _chan_admins['ids'] = {a['user']['id'] for a in r.get('result', []) if not a['user'].get('is_bot')}; _chan_admins['at'] = time.time()
+        except Exception as e: log(f'channel admins: {e}')
+    return _chan_admins['ids']
+
+PANEL_V = 2
+def post_panel(state, chat_id):
+    r = tg_api('sendMessage', {'chat_id': chat_id, 'text': admin_text(), 'reply_markup': admin_kb(), 'disable_notification': True})
+    mid = r['result']['message_id']
+    try: tg_api('pinChatMessage', {'chat_id': chat_id, 'message_id': mid, 'disable_notification': True})
+    except Exception as e: log(f'pin failed: {e}')
+    state['panel_msg'] = mid; state['panel_v'] = PANEL_V; state['panel_chat'] = chat_id; save_state(state)
+    log(f'Settings panel posted in {chat_id} (message {mid})')
+
 def admin_loop(state):
     global TRADE_CHAT_ID
     off = state.get('upd_offset', 0)
+    try:
+        chan = tg_api('getChat', {'chat_id': CHAT_ID})['result']['id']
+        state['admin_chat'] = chan
+        if state.get('panel_v') != PANEL_V or state.get('panel_chat') != chan or not state.get('panel_msg'): post_panel(state, chan)
+    except Exception as e:
+        log(f'settings panel: {e}')
     while True:
         if not is_current(): return
         try:
             ups = http_json(f'https://api.telegram.org/bot{BOT_TOKEN}/getUpdates?timeout=25&offset={off}&allowed_updates='
-                            + urllib.parse.quote(json.dumps(['message', 'callback_query'])), timeout=40).get('result', [])
+                            + urllib.parse.quote(json.dumps(['message', 'channel_post', 'callback_query'])), timeout=40).get('result', [])
         except Exception as e:
             log(f'admin updates: {e}'); time.sleep(5); continue
         for u in ups:
             off = u['update_id'] + 1; state['upd_offset'] = off
             try:
-                m = u.get('message')
+                m = u.get('message') or u.get('channel_post')
                 if m:
-                    chat, frm, txt = m['chat'], m.get('from', {}), (m.get('text') or '').strip()
+                    chat, txt = m['chat'], (m.get('text') or '').strip()
                     if chat['type'] == 'private' and not TRADE_CHAT_ID:
                         TRADE_CHAT_ID = str(chat['id']); log(f'Owner private chat: {TRADE_CHAT_ID}')
                     cmd = txt.split('@')[0].split()[0].lower() if txt.startswith('/') else ''
-                    if cmd == '/admin' and chat['type'] in ('group', 'supergroup'):
-                        code = txt.split()[1] if len(txt.split()) > 1 else ''
-                        if code and code == state.get('admin_code'):
-                            state['admin_chat'] = chat['id']; save_state(state)
-                            tg_api('sendMessage', {'chat_id': chat['id'], 'text': '✅ تم اعتماد هذا القروب لإدارة إعدادات القناة.\nأي عضو هنا يقدر يعدّل من الأزرار، وكل تعديل يظهر هنا.'})
-                            admin_setup(chat['id'])
-                            log(f'Admin group set: {chat.get("title")} ({chat["id"]})')
-                        else:
-                            tg_api('sendMessage', {'chat_id': chat['id'], 'text': '⛔ رقم التحقق غير صحيح. الرقم موجود فقط في سجل كولاب عند صاحب البوت: /admin الرقم'})
-                    elif (cmd == '/site' or txt == '🌐 الموقع') and chat['id'] == state.get('admin_chat'):
-                        site_msg(chat['id'])
-                    elif (cmd in ('/settings', '/الاعدادات') or txt == '⚙️ الإعدادات') and chat['id'] == state.get('admin_chat'):
-                        tg_api('sendMessage', {'chat_id': chat['id'], 'text': admin_text(), 'reply_markup': admin_kb()})
+                    if cmd in ('/settings', '/panel') and chat['id'] == state.get('admin_chat'):
+                        try: tg_api('deleteMessage', {'chat_id': chat['id'], 'message_id': m['message_id']})
+                        except Exception: pass
+                        post_panel(state, chat['id'])
                     elif cmd == '/start' and chat['type'] == 'private':
-                        tg_api('sendMessage', {'chat_id': chat['id'], 'text': '👋 أهلاً — هذا بوت قناة إشارات الهارمونيك.'})
+                        tg_api('sendMessage', {'chat_id': chat['id'], 'text': '👋 أهلاً — هذا بوت قناة إشارات الهارمونيك.',
+                                               'reply_markup': {'inline_keyboard': [[{'text': '🌐 افتح الموقع', 'url': SITE_URL}]]}})
                 q = u.get('callback_query')
                 if q:
                     msg = q.get('message') or {}; chat_id = msg.get('chat', {}).get('id'); frm = q.get('from', {})
-                    if chat_id != state.get('admin_chat') or not str(q.get('data', '')).startswith('s:'):
+                    data = str(q.get('data', ''))
+                    if chat_id != state.get('admin_chat') or not data.startswith('s:'):
                         tg_api('answerCallbackQuery', {'callback_query_id': q['id'], 'text': 'غير مسموح'}); continue
+                    if frm.get('id') not in channel_admin_ids():
+                        tg_api('answerCallbackQuery', {'callback_query_id': q['id'], 'text': '⛔ للمشرفين فقط', 'show_alert': True}); continue
+                    if data == 's:nop':
+                        tg_api('answerCallbackQuery', {'callback_query_id': q['id']}); continue
                     who = (frm.get('first_name', '') + ' ' + frm.get('last_name', '')).strip() or frm.get('username', '?')
-                    lab = None if q['data'] == 's:rf' else admin_apply(state, q['data'], who)
-                    tg_api('answerCallbackQuery', {'callback_query_id': q['id'], 'text': 'تم ✅' if lab else ''})
+                    lab = None if data == 's:rf' else admin_apply(state, data, who)
+                    tg_api('answerCallbackQuery', {'callback_query_id': q['id'], 'text': (f'تم ✅ {lab[0]}: {lab[2]}' if lab else 'محدّثة')})
                     try: tg_api('editMessageText', {'chat_id': chat_id, 'message_id': msg['message_id'], 'text': admin_text(), 'reply_markup': admin_kb()})
                     except Exception: pass
                     if lab:
-                        tg_api('sendMessage', {'chat_id': chat_id, 'text': f'✏️ {who} غيّر {lab[0]}: {lab[1]} ← {lab[2]}\n{time_line(int(time.time() * 1000))}'})
+                        tg_api('sendMessage', {'chat_id': chat_id, 'reply_to_message_id': msg['message_id'], 'disable_notification': True,
+                                               'text': f'✏️ {who} غيّر {lab[0]}: {lab[1]} ← {lab[2]}\n{time_line(int(time.time() * 1000))}'})
                         log(f'ADMIN {who}: {lab[0]} {lab[1]} -> {lab[2]}')
             except Exception as e:
                 log(f'admin update error: {e!r}')
@@ -2689,10 +2726,6 @@ def run_bot(first=True):
     ensure_trader(state)
     ensure_monitor(state)
     OVERRIDES.update(state.get('overrides') or {})
-    if not state.get('admin_code'):
-        import secrets; state['admin_code'] = f'{secrets.randbelow(900000) + 100000}'; save_state(state)
-    log(f"ADMIN GROUP CODE: {state['admin_code']}  -> in your private Telegram group send:  /admin {state['admin_code']}"
-        + (f"  (current admin group: {state['admin_chat']})" if state.get('admin_chat') else ''))
     if OVERRIDES: refresh_remote_settings(force=True)
     ensure_admin(state)
     log(f'Start-up scan: also sending still-valid signals from the last {CATCHUP_HOURS_ON_START} hours (missed while down)')
