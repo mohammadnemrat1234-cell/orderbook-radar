@@ -55,6 +55,14 @@ function paperMount(el) {
       <div class="eyebrow" style="margin:12px 0 0"><span class="dot"></span><span id="ppLine"></span></div></div></div>
     <div class="eyebrow" style="margin:4px 0 8px">💳 بطاقات الأرباح المعزولة (البوتات الشغّالة)</div>
     <div id="pcards" class="pcards"></div>
+    <div class="simple" style="max-width:none"><div class="card bt-card"><h1>🔬 باك تست — اختبار فترة سابقة</h1>
+      <div class="note">التداول الورقي فوق يبدأ ثابتاً من <b>${fmtD(P0())}</b> ولا يتغيّر. لرؤية أي فترة أخرى اختر التاريخ هنا — يُحسب على هذا الجهاز فقط عند الضغط، ولا يغيّر شيئاً فوق.</div>
+      <div class="bt-row"><label>باك تست من <input type="date" id="btFrom"></label><label>إلى <input type="date" id="btTo"></label></div>
+      <div class="bt-row">${[7, 30, 60, 90].map(d => `<button class="btn" data-btd="${d}">منذ ${d} يوم</button>`).join('')}</div>
+      <div class="bt-row"><label>أقل قوة للإشارة <select id="btStr">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(x => `<option value="${x}"${x === (+HS.BOT.min_strength || 0) ? ' selected' : ''}>${x} / 8</option>`).join('')}</select></label>
+      <span class="mut" style="font-size:12px">تقدر تغيّرها بعد ما يخلص الباك تست وتشوف الفرق فوراً</span></div>
+      <button class="app primary" id="btRun" style="width:100%;justify-content:center;margin-top:10px">▶️ شغّل الباك تست وانظر كم أصبحت المحفظة</button>
+      <div id="btOut" class="bt-out"></div></div></div>
     <div class="kgrid" id="ppK"></div>
     <section class="panel" style="margin-bottom:12px"><div class="ph"><span class="n">01</span><span class="t">EQUITY CURVE</span><span class="ar">منحنى الرصيد</span><span class="r"><span class="chip live">REAL CANDLES</span></span></div><canvas id="cvEq" style="height:240px;padding:0 10px 10px"></canvas></section>
     <section class="panel" style="margin-bottom:12px"><div class="ph"><span class="n">02</span><span class="t">OPEN POSITIONS</span><span class="ar">صفقات مفتوحة — تقييم حي</span></div><div class="scroll" id="ppOpen"></div></section>
@@ -64,14 +72,6 @@ function paperMount(el) {
       <div class="lead">نفس الإشارات، بإدارة مختلفة: بيع <b>50%</b> عند الهدف 1، و<b>25%</b> عند الهدف 3، و<b>25%</b> عند الهدف 5. الستوب الأصلي <b>بإغلاق شمعة</b> تحته؛ الستوب المتحرك <b>باللمس</b> (الهدف 1 و2 ← الدخول 1، الهدف 3 ← الهدف 1، الهدف 4 ← الهدف 2...). عند تفعيل الدخولين: الوصول للدخول 1 (Entry 1 Target) يرفع الستوب للدخول 2، والعودة له = ⚪ متعادلة. نفس الحساب: $1,000 و$100 لكل إشارة وعمولة 0.1%. (القناة صارت ترسل حركة السعر فقط بدون إدارة مال — هذا البوت ورقي على الموقع فقط.)</div></div></div>
     <div class="kgrid" id="pp2K"></div>
     <section class="panel" style="margin-bottom:12px"><div class="ph"><span class="n">05</span><span class="t">BOT 2 · TRADES</span><span class="ar">صفقات البوت 2</span></div><div class="scroll" id="pp2T"></div></section>
-    <div class="simple" style="max-width:none"><div class="card bt-card"><h1>🔬 باك تست — اختبار فترة سابقة</h1>
-      <div class="note">التداول الورقي فوق يبدأ ثابتاً من <b>${fmtD(P0())}</b> ولا يتغيّر. لرؤية أي فترة أخرى اختر التاريخ هنا — يُحسب على هذا الجهاز فقط عند الضغط، ولا يغيّر شيئاً فوق.</div>
-      <div class="bt-row"><label>باك تست من <input type="date" id="btFrom"></label><label>إلى <input type="date" id="btTo"></label></div>
-      <div class="bt-row">${[7, 30, 60, 90].map(d => `<button class="btn" data-btd="${d}">منذ ${d} يوم</button>`).join('')}</div>
-      <div class="bt-row"><label>أقل قوة للإشارة <select id="btStr">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(x => `<option value="${x}"${x === (+HS.BOT.min_strength || 0) ? ' selected' : ''}>${x} / 8</option>`).join('')}</select></label>
-      <span class="mut" style="font-size:12px">تقدر تغيّرها بعد ما يخلص الباك تست وتشوف الفرق فوراً</span></div>
-      <button class="app primary" id="btRun" style="width:100%;justify-content:center;margin-top:10px">▶️ شغّل الباك تست وانظر كم أصبحت المحفظة</button>
-      <div id="btOut" class="bt-out"></div></div></div>
     <div id="lrnBox"></div>
   </div>`;
   cvEq = $('#cvEq');
