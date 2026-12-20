@@ -189,7 +189,7 @@ function renderCards(B, w) {
   let html = isoCard('b1', 'البوت 1 (إدارة محمد)', 'كل إشارة $100 (نصفها E1 ونصفها E2) · الصفقة كاملة مفتوحة مع ستوب متحرك', b1, P0()) +
     isoCard('b2', 'البوت 2 (إدارة صهيب)', 'بيع 50% عند الهدف 1 · 25% عند الهدف 3 · 25% عند الهدف 5', b2, P0());
   const L = S.learn;
-  if (L && L.ok && L.trades && HS.TF === '1h') html += isoCard('b3', 'البوت 3 (المتعلّم)', 'مخاطرة 1% بالصفقة · 5 مقاعد · قرار المجلس', (L.ledger || L.trades).filter(t => t.t >= P0()).map(t => ({ a: t.t, x: t.open ? null : t.x, usd: t.usd, open: t.open })), P0());
+  if (L && L.ok && L.trades) html += isoCard('b3', 'البوت 3 (المتعلّم — على شموع الساعة)', 'مخاطرة 1% بالصفقة · 5 مقاعد · قرار المجلس', (L.ledger || L.trades).filter(t => t.t >= P0()).map(t => ({ a: t.t, x: t.open ? null : t.x, usd: t.usd, open: t.open })), P0());
   el.innerHTML = html;
   el.querySelectorAll('[data-wd]').forEach(b => b.onclick = () => {
     const v = +b.dataset.v; if (!(v > 0)) return;

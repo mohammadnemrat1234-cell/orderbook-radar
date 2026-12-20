@@ -93,6 +93,7 @@ async function pool(items, n, fn) { let k = 0; await Promise.all(Array.from({ le
     if (tf === '1h') {
       msgs.length = 0; await W.runLearner(all);
       const L = msgs.find(m => m.type === 'learn'); if (L) out.learn = L;
+      if (L) fs.writeFileSync(path.join(OUT, 'learn.json'), JSON.stringify({ at: Date.now(), learn: L }));   // bot 3 on every timeframe page
     }
     fs.writeFileSync(path.join(OUT, `paper_${tf}.json`), JSON.stringify(out, round));
     console.log(`${tf}: ${replay.length} coins, ${all.length} records, ${((Date.now() - t0) / 1000).toFixed(0)}s, paper ${(fs.statSync(path.join(OUT, `paper_${tf}.json`)).size / 1e6).toFixed(1)} MB, lab ${(fs.statSync(path.join(OUT, `lab_${tf}.json`)).size / 1e6).toFixed(1)} MB`);

@@ -599,6 +599,9 @@ async function loadPaper() {
     if (Date.now() - j.at > 3 * 36e5) throw new Error('stale');         // older than 3 hours: compute here instead
     S.replay.clear(); for (const v of j.replay) S.replay.set(v.sym, v);
     if (j.learn && j.learn.ok) S.learn = j.learn;
+    else {                                              // bot 3 learns on 1h candles; show its wallet on every timeframe
+      try { const q = await fetch(`${PAPER_URL}learn.json?h=${Math.floor(Date.now() / 6e5)}`, { cache: 'no-store' }); if (q.ok) { const l = await q.json(); if (l.learn && l.learn.ok) S.learn = l.learn; } } catch (e) {}
+    }
     S.paperAt = j.at; S.replayAt = Date.now(); S.phase = 'idle'; S.labLoaded = false;
     HS.log('sys', `paper results loaded (computed on GitHub ${Math.round((Date.now() - j.at) / 6e4)} min ago) · ${j.coins} coins`);
     if (HS.onReplayDone) HS.onReplayDone();
