@@ -9,7 +9,7 @@
   "min_strength": 3,
   "min_stop_loss": 1,
   "max_stop_loss": 4,
-  "minimum_rrr": "1:1",
+  "minimum_rrr": "1.5:1",
   "prospective_threshold": 1,
   "patterns": [
     "Gartley",
@@ -28,7 +28,7 @@
   "trade_usdt": 50,
   "max_open_trades": 3,
   "daily_max_loss_usdt": 15,
-  "updated": "2026-12-21T01:02:00+03:00",
+  "updated": "2026-12-21T01:57:00+03:00",
   "freechart_hide": [
     "XPL"
   ]

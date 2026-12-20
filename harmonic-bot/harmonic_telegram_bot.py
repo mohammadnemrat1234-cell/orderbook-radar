@@ -1221,7 +1221,7 @@ DIRECTION = 'Bullish Patterns'       # bullish (spot) patterns only
 PROSPECTIVE_THRESHOLD = 1.0
 MIN_STRENGTH = 0                     # 0-8: every strength is accepted (live value from docs/settings.json)
 MIN_STOP_LOSS, MAX_STOP_LOSS = 1.0, 4.0   # % from the average entry (or the single entry), both inclusive
-MINIMUM_RRR = '1:1'
+MINIMUM_RRR = '1.5:1'
 APEX_NEAR_PCT = 0.6                  # near-entry APEX zone: ENTRY 1 < price <= ENTRY 1 * 1.006
 APEX_STOP_TARGET = 4                 # no more APEX once price reaches T4 before entry
 BOLT_OFF = True                      # no Lightning Bolt notifications at all (Mohammad, 21-12-2026)

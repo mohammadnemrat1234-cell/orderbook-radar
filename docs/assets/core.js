@@ -10,7 +10,7 @@ const WSS = 'wss://data-stream.binance.vision/stream';
 const CHANNEL = 'https://t.me/Suhaib_HSI_Signals_bot';
 const LAYOUT = 'l_73991f5a-8616-4896-a6bf-72edab07eeeb';
 // The bot's filters (Telegram channel) — the site uses exactly the same ones.
-const BOT = { patterns_type: 'Bullish Patterns', prospective_threshold: 1, min_strength: 0, min_stop_loss: 1, max_stop_loss: 4, minimum_rrr: '1:1' };
+const BOT = { patterns_type: 'Bullish Patterns', prospective_threshold: 1, min_strength: 0, min_stop_loss: 1, max_stop_loss: 4, minimum_rrr: '1.5:1' };
 // Settings page (docs/settings.json) — the bot and the site both read this file.
 const SET = { apex_near_pct: 0.6, apex_stop_target: 4 };
 function applySettings(j) {
@@ -631,7 +631,7 @@ HS.boot = async function () {
   const sp = Q.get('s'); if (sp) { S.focus = sp.toUpperCase(); S.userFocus = true; }
   // the scanner (V50 engine) runs in a worker so the page stays smooth
   await loadSettings();
-  W = new Worker('assets/worker.js?v=30');
+  W = new Worker('assets/worker.js?v=31');
   W.onmessage = e => onWorker(e.data);
   W.onerror = e => HS.log('err', 'worker error: ' + (e.message || e));
   window.addEventListener('hashchange', route);
