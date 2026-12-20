@@ -2510,7 +2510,7 @@ def run_bot(first=True):
     global STATE_REF
     state = load_state(); STATE_REF = state
     claim_instance()
-    # the channel itself gets no start message (Suhaib's spec): check admin rights quietly instead
+    # check the bot can post to the channel (admin) before anything else
     try:
         cm = http_json(f'https://api.telegram.org/bot{BOT_TOKEN}/getChatMember?chat_id={urllib.parse.quote(str(CHAT_ID))}&user_id={me["result"]["id"]}')
         if cm.get('result', {}).get('status') not in ('administrator', 'creator'): raise RuntimeError('not admin')
@@ -2528,6 +2528,10 @@ def run_bot(first=True):
     down_h = (time.time() - state['alive']) / 3600 if state.get('alive') else CATCHUP_HOURS_ON_START
     ch = min(CATCHUP_HOURS_ON_START, max(0.0, down_h + 5 / 60))   # only the time the bot was really off
     log(f'Bot was off for {down_h * 60:.0f} min -> catch-up window {ch * 60:.0f} min')
+    if CHANNEL_ON:   # Mohammad: say it in the channel, so a burst of missed signals right after is understood
+        tg_send('🟢 البوت يعمل الآن — Signal Bot is Online\n'
+                + (f'⏪ Signals missed during the last {round(ch * 60)} minutes are being sent now (marked "Missed Signal").\n' if ch > 0 else '')
+                + time_line(int(time.time() * 1000)), silent=True, dedupe=False)
     run_cycle(TIMEFRAMES, ticks, state, catchup_hours=ch)
     last_info = time.time()
     while True:
