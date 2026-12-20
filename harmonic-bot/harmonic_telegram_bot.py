@@ -1638,6 +1638,10 @@ def pct_str(x):
     if s in ('0.00', '-0.00'): return '0.00%'
     return ('+' if x > 0 else '') + s + '%'
 
+def time_line(ms):
+    """When the event really happened (not when Telegram posted it)."""
+    return f'🕐 Time: {t3(ms):%Y-%m-%d %H:%M} GMT+3'
+
 def period_str(ms):
     m = max(0, int(ms // 60000)); d, m = divmod(m, 1440); h, m = divmod(m, 60)
     return f'{d} Days {h} Hours {m} Minutes' if d else f'{h} Hours {m} Minutes'
@@ -1773,12 +1777,16 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS, cyc=None):
         dp = display_pattern(p, res.settings)
         items = [bool(ok) for _, ok in dp.strength_items]
         if items != tr.get('items'):
-            old = sum(tr.get('items') or []); new = sum(items)
+            prev_items = tr.get('items'); old = sum(prev_items or []); new = sum(items)
             with LOCK: tr['items'] = items; tr['strength'] = new
-            tg_edit(tr['det_msg'], details_text(tr), buttons_for(tr))
-            if new != old and STRENGTH_ALERTS:
-                arrow, word = ('⬆️', 'Increased') if new > old else ('⬇️', 'Decreased')
-                tg_send(f'{arrow} Pattern Strength {word}: {old}/8 → {new}/8\n#{sym[:-4]}/USDT | {tf} | {pname(tr["name"])} Pattern',
+            # Mohammad: never edit a sent message — every change is a NEW reply under the details message
+            if STRENGTH_ALERTS and prev_items is not None:
+                if new > old: head = f'⬆️ Pattern Strength Increased: {old}/8 → {new}/8'
+                elif new < old: head = f'⬇️ Pattern Strength Decreased: {old}/8 → {new}/8'
+                else: head = f'🔄 Pattern Strength Updated: {new}/8'
+                chg = [f'{"✅" if b else "❌"} {n}' for a, b, n in zip(prev_items, items, STRENGTH_NAMES) if a != b]
+                ev_ms = int(cs[last].timestamp) + TF_MS[tf]
+                tg_send('\n'.join([head, f'#{sym[:-4]}/USDT | {tf} | {pname(tr["name"])} Pattern', ''] + chg + ['', time_line(ev_ms)]),
                         reply_to=tr['det_msg'], dedupe=False)
             log(f'STRENGTH {sym} {tf} {tr["name"]}: {old} -> {new} ({"".join("1" if x else "0" for x in items)})')
             save_state(state)
@@ -1965,8 +1973,8 @@ def pre_step(tr, minutes, price, now_ms):
     b = tr.get('bolt')
     for m in seen:
         st, hi, lo, cl = m
-        if tr.get('c') and hi >= tr['c']: return 'c'
-        if tr.get('kind') in (5, 6) and tr.get('b') and hi >= tr['b']: return 'b'
+        if tr.get('c') and hi >= tr['c']: tr['cancel_ms'] = st; return 'c'
+        if tr.get('kind') in (5, 6) and tr.get('b') and hi >= tr['b']: tr['cancel_ms'] = st; return 'b'
         if b:
             if b.get('e1e') is not None and st < b['d_ms'] and lo <= b['e1e'] and hi >= b['e2e']:
                 tr.update(e1=b['e1e'], e2=b['e2e'], sl=b['sle'], targets=list(b['tgt_e']), early=True)
@@ -2016,19 +2024,18 @@ def daily_report(state):
     if tg_send(text, silent=True): state['report_day'] = today
 
 def cancel_pattern(tr, why):
-    """Reply 'Trade Cancelled' to the main APEX, then mark the APEX PAIR line '❌ ملغية' (the only allowed APEX edit)."""
+    """Reply 'Trade Cancelled' to the main APEX. The APEX itself is never edited (Mohammad: no edits, only new replies)."""
     coin = tr['sym'][:-4]
-    tg_send(f'#{coin}/USDT Trade Cancelled ❌\nReason: {CANCEL_REASONS[why]}', reply_to=tr.get('apex_msg'))
-    if tr.get('apex_text') and tr.get('apex_msg'):
-        txt = tr['apex_text'].replace(PAIR_LINE.format(coin), PAIR_LINE.format(coin) + ' ❌ ملغية', 1)
-        tg_edit(tr['apex_msg'], txt)
+    ev_ms = tr.get('cancel_ms') or int(time.time() * 1000)
+    tg_send(f'#{coin}/USDT Trade Cancelled ❌\nReason: {CANCEL_REASONS[why]}\n{time_line(ev_ms)}', reply_to=tr.get('apex_msg'))
     tr['state'] = 'done'; tr['frozen'] = True; tr['reason'] = f'pattern invalidated: {CANCEL_REASONS[why]}'
     log(f'CANCEL: {tr["sym"]} {tr["tf"]} {tr["name"]} — {CANCEL_REASONS[why]}')
     log_track('cancel', tr, why)
 
 def send_events(tr, state):
     for kind, num, st in tr.get('events', []):
-        tg_send(tracker_text(tr, kind, num, st), reply_to=tr.get('apex_ref'), dedupe=True)
+        ev_ms = st + 60_000 if kind == 'loss' else st          # original SL = the candle's close time; others = the minute it happened
+        tg_send(tracker_text(tr, kind, num, st) + '\n' + time_line(ev_ms), reply_to=tr.get('apex_ref'), dedupe=True)
         log(f'TRACKER {kind}{num or ""}: {tr["sym"]} {tr["tf"]} {tr["name"]}')
         if kind in ('trail', 'all', 'loss', 'even'): result_record(state, tr)
     tr['events'] = []
