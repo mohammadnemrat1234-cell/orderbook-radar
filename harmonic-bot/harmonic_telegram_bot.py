@@ -2524,8 +2524,24 @@ def admin_kb():
     pats = [n for n in NAMES if n != 'Lightning Bolt']
     kb.append([{'text': ('✅ ' if n in v['patterns'] else '⬜ ') + n, 'callback_data': f's:pt:{n}'} for n in pats[:4]])
     kb.append([{'text': ('✅ ' if n in v['patterns'] else '⬜ ') + n, 'callback_data': f's:pt:{n}'} for n in pats[4:]])
-    kb.append([{'text': '🔄 تحديث', 'callback_data': 's:rf'}])
+    kb.append([{'text': '🔄 تحديث', 'callback_data': 's:rf'}, {'text': '🌐 افتح الموقع', 'url': SITE_URL}])
     return {'inline_keyboard': kb}
+
+QUICK_KB = {'keyboard': [[{'text': '🌐 الموقع'}, {'text': '⚙️ الإعدادات'}]], 'resize_keyboard': True, 'is_persistent': True}
+
+def admin_setup(chat_id):
+    """Ready-made controls in the admin group: settings panel (pinned), quick keyboard at the bottom, / commands."""
+    r = tg_api('sendMessage', {'chat_id': chat_id, 'text': admin_text(), 'reply_markup': admin_kb()})
+    try: tg_api('pinChatMessage', {'chat_id': chat_id, 'message_id': r['result']['message_id'], 'disable_notification': True})
+    except Exception as e: log(f'pin failed (make the bot an admin of the group to pin): {e}')
+    try: tg_api('sendMessage', {'chat_id': chat_id, 'text': '⌨️ الأزرار السريعة جاهزة تحت: 🌐 الموقع · ⚙️ الإعدادات', 'reply_markup': QUICK_KB})
+    except Exception as e: log(f'quick keyboard: {e}')
+    try: tg_api('setMyCommands', {'commands': [{'command': 'settings', 'description': 'إعدادات القناة'}, {'command': 'site', 'description': 'فتح الموقع'}],
+                                  'scope': {'type': 'chat', 'chat_id': chat_id}})
+    except Exception as e: log(f'commands: {e}')
+
+def site_msg(chat_id):
+    tg_api('sendMessage', {'chat_id': chat_id, 'text': '🌐 موقع الإشارات', 'reply_markup': {'inline_keyboard': [[{'text': '🌐 افتح الموقع', 'url': SITE_URL}]]}})
 
 def gh_save_settings(changes, who):
     """Write the changed keys into docs/settings.json on GitHub (needs GH_TOKEN). Returns True on success."""
@@ -2598,11 +2614,14 @@ def admin_loop(state):
                         code = txt.split()[1] if len(txt.split()) > 1 else ''
                         if code and code == state.get('admin_code'):
                             state['admin_chat'] = chat['id']; save_state(state)
-                            tg_api('sendMessage', {'chat_id': chat['id'], 'text': '✅ تم اعتماد هذا القروب لإدارة إعدادات القناة.\nأي عضو هنا يقدر يكتب /settings ويعدّل، وكل تعديل يظهر هنا.'})
+                            tg_api('sendMessage', {'chat_id': chat['id'], 'text': '✅ تم اعتماد هذا القروب لإدارة إعدادات القناة.\nأي عضو هنا يقدر يعدّل من الأزرار، وكل تعديل يظهر هنا.'})
+                            admin_setup(chat['id'])
                             log(f'Admin group set: {chat.get("title")} ({chat["id"]})')
                         else:
                             tg_api('sendMessage', {'chat_id': chat['id'], 'text': '⛔ رقم التحقق غير صحيح. الرقم موجود فقط في سجل كولاب عند صاحب البوت: /admin الرقم'})
-                    elif cmd in ('/settings', '/الاعدادات') and chat['id'] == state.get('admin_chat'):
+                    elif (cmd == '/site' or txt == '🌐 الموقع') and chat['id'] == state.get('admin_chat'):
+                        site_msg(chat['id'])
+                    elif (cmd in ('/settings', '/الاعدادات') or txt == '⚙️ الإعدادات') and chat['id'] == state.get('admin_chat'):
                         tg_api('sendMessage', {'chat_id': chat['id'], 'text': admin_text(), 'reply_markup': admin_kb()})
                     elif cmd == '/start' and chat['type'] == 'private':
                         tg_api('sendMessage', {'chat_id': chat['id'], 'text': '👋 أهلاً — هذا بوت قناة إشارات الهارمونيك.'})
