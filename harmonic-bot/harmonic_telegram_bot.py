@@ -1501,17 +1501,15 @@ def site_link(info, mode):
 def tv_web(sym, tf): return f'https://www.tradingview.com/chart/?symbol=BINANCE:{sym}&interval={TV_INTERVAL.get(tf, "60")}'
 def binance_link(sym): return f'https://app.binance.com/en/trade/{sym[:-4]}_USDT?type=spot'
 def freechart_link(sym): return f'https://thefreechart.com/chart?symbol=BINANCE:{sym}&layout={FREECHART_LAYOUT}'
+def chartavia_link(sym): return f'https://chartavia.com/chart?symbol={sym}'
 
 def buttons_for(info):
     """Buttons — under the details/strength message only (never under APEX or tracker messages)."""
     sym, tf = info['sym'], info['tf']
     detail = site_link(info, 'p') if SITE_OK else tv_web(sym, tf)
-    share_to = site_link(info, 'p') if SITE_OK else binance_link(sym)
     return [[{'text': '📊 Signal Details', 'url': detail, 'style': 'primary'}],
             [{'text': '📈 TradingView', 'url': tv_web(sym, tf)}, {'text': '🟡 Binance', 'url': binance_link(sym)}],
-            [{'text': '📉 The Free Chart', 'url': freechart_link(sym)},
-             {'text': '🔗 Share', 'url': 'https://t.me/share/url?' + urllib.parse.urlencode(
-                 {'url': share_to, 'text': f'#{sym[:-4]}/USDT | {tf} | {info["name"]} — Harmonic Trading Strategy'})}]]
+            [{'text': '📉 The Free Chart', 'url': freechart_link(sym)}, {'text': '📐 Chartavia', 'url': chartavia_link(sym)}]]
 
 
 # ---------------- Market data (cached to disk) ----------------
@@ -1665,6 +1663,12 @@ def tr_apex(tr, time_ms=None):
     return apex_text(tr['sym'], tr['tf'], tr['tick'], tr['e1'], tr['e2'], tr['sl'], tr['targets'], tr.get('single'),
                      time_ms or tr['formed_close_ms'])
 
+PATTERN_EMOJI = {'Shark': '🦈', 'Gartley': '🌀', 'Bat': '🦇', 'Alt Bat': '🦇', 'Crab': '🦀', 'Deep Crab': '🦀',
+                 'Butterfly': '🦋', 'Lightning Bolt': '⚡'}
+def pname(name):
+    """Pattern name with its emoji (Suhaib): 'Shark 🦈'."""
+    e = PATTERN_EMOJI.get(name); return f'{name} {e}' if e else name
+
 STRENGTH_NAMES = ['RSI Divergence', 'MACD Crossover', 'Order Block', 'Fair Value Gap', 'Fibonacci Accuracy',
                   'Trendline', 'Trendline Breakout', 'Reversal Confirmation']
 
@@ -1673,9 +1677,9 @@ def details_text(tr):
     coin = tr['sym'][:-4]; bolt = tr.get('bolt'); kind = tr.get('det_kind', 'new')
     lines = []
     if tr.get('late_min') and kind == 'new': lines += [f'⏪ Missed Signal — Detected {tr["late_min"]} minutes ago', '']
-    if kind == 'bolt2': head = '⚡ Lightning Bolt Pattern Detected — Price Leads Time'
-    elif bolt: head = '⚡ Prospective Lightning Bolt Pattern Detected'
-    else: head = f'🔔 Prospective {tr["name"]} Pattern Detected'
+    if kind == 'bolt2': head = f'⚡ {pname(tr["name"])} Pattern Detected — Price Leads Time'
+    elif bolt: head = f'⚡ Prospective {pname(tr["name"])} Pattern Detected'
+    else: head = f'🔔 Prospective {pname(tr["name"])} Pattern Detected'
     items = tr.get('items') or [False] * 8
     lines += [head, '', f'💎 #{coin}/USDT | {tr["tf"]}', '', f'💪 Pattern Strength: {sum(items)}/8', '']
     lines += [f'{"✅" if ok else "❌"} {n}' for ok, n in zip(items, STRENGTH_NAMES)]
@@ -1769,7 +1773,7 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS):
             tg_edit(tr['det_msg'], details_text(tr), buttons_for(tr))
             if new != old and STRENGTH_ALERTS:
                 arrow, word = ('⬆️', 'Increased') if new > old else ('⬇️', 'Decreased')
-                tg_send(f'{arrow} Pattern Strength {word}: {old}/8 → {new}/8\n#{sym[:-4]}/USDT | {tf} | {tr["name"]}',
+                tg_send(f'{arrow} Pattern Strength {word}: {old}/8 → {new}/8\n#{sym[:-4]}/USDT | {tf} | {pname(tr["name"])} Pattern',
                         reply_to=tr['det_msg'], dedupe=False)
             log(f'STRENGTH {sym} {tf} {tr["name"]}: {old} -> {new} ({"".join("1" if x else "0" for x in items)})')
             save_state(state)
@@ -1982,7 +1986,7 @@ def daily_report(state):
              f'⚪ Break-Even: {e}', f'📈 Win Rate: {wr}%']
     if rows:
         lines += ['', 'Trade Results:', '']
-        lines += [f'{ {"win": "🟢", "loss": "🔴", "even": "⚪"}[p["cls"]] } #{p["sym"][:-4]}/USDT | {p["tf"]} | {p["name"]}: '
+        lines += [f'{ {"win": "🟢", "loss": "🔴", "even": "⚪"}[p["cls"]] } #{p["sym"][:-4]}/USDT | {p["tf"]} | {pname(p["name"])}: '
                   f'{"0.00%" if p["cls"] == "even" else pct_str(p["pct"])}' for p in rows]
     text = '\n'.join(lines)
     while len(text) > 4000: lines.pop(); text = '\n'.join(lines)
