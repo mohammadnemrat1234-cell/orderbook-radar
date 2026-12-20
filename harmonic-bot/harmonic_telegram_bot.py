@@ -2507,9 +2507,9 @@ def bolt_off():
     return 'Lightning Bolt' not in (VISIBLE_PATTERNS or NAMES)
 
 PANEL = {'open': False, 'at': 0, 'hist': []}
-def admin_text():
+def admin_text(op=None):
     v = admin_values()
-    if not PANEL['open']:
+    if not (PANEL['open'] if op is None else op):
         return (f'⚙️ إعدادات القناة (للمشرفين) — القوة {v["min_strength"]}+ · RRR {v["minimum_rrr"]} · الستوب {v["min_stop_loss"]:g}–{v["max_stop_loss"]:g}% · '
                 f'{" ".join(v["timeframes"])} · {"تعمل ✅" if v["channel_on"] else "متوقفة ⛔"}'
                 + (f'\n✏️ آخر تعديل: {PANEL["hist"][-1]}' if PANEL['hist'] else ''))
@@ -2527,8 +2527,8 @@ def admin_text():
             f'⏪ الإشارات الفائتة عند التشغيل: آخر {v["catchup_hours"]:g} ساعات\n'
             + ('\n\n✏️ آخر التعديلات:\n' + '\n'.join(PANEL['hist'][-3:]) if PANEL['hist'] else ''))
 
-def admin_kb():
-    if not PANEL['open']:
+def admin_kb(op=None):
+    if not (PANEL['open'] if op is None else op):
         return {'inline_keyboard': [[{'text': '⚙️ الإعدادات', 'callback_data': 's:op'}, {'text': '🌐 الموقع', 'url': SITE_URL}]]}
     v = admin_values(); ck = lambda on: '✅ ' if on else ''
     H = lambda t: [{'text': f'━━ {t} ━━', 'callback_data': 's:nop'}]
@@ -2631,9 +2631,20 @@ def post_panel(state, chat_id):
     state['panel_msg'] = mid; state['panel_v'] = PANEL_V; state['panel_chat'] = chat_id; save_state(state)
     log(f'Settings panel posted in {chat_id} (message {mid})')
 
+PRIV_KB = {'keyboard': [[{'text': '⚙️ الإعدادات'}, {'text': '🌐 الموقع', 'web_app': {'url': SITE_URL}}]], 'resize_keyboard': True, 'is_persistent': True}
+def private_panel(chat_id, uid):
+    if uid not in channel_admin_ids():
+        tg_api('sendMessage', {'chat_id': chat_id, 'text': '⛔ الإعدادات للمشرفين فقط.', 'reply_markup': PRIV_KB}); return
+    tg_api('sendMessage', {'chat_id': chat_id, 'text': admin_text(True), 'reply_markup': admin_kb(True)})
+
 def admin_loop(state):
     global TRADE_CHAT_ID
     off = state.get('upd_offset', 0)
+    try:      # "Open" button bottom-left in the bot's private chat + command menu
+        tg_api('setChatMenuButton', {'menu_button': {'type': 'web_app', 'text': 'الموقع', 'web_app': {'url': SITE_URL}}})
+        tg_api('setMyCommands', {'commands': [{'command': 'settings', 'description': '⚙️ إعدادات القناة'}, {'command': 'start', 'description': 'البداية'}],
+                                 'scope': {'type': 'all_private_chats'}})
+    except Exception as e: log(f'menu button: {e}')
     try:
         chan = tg_api('getChat', {'chat_id': CHAT_ID})['result']['id']
         state['admin_chat'] = chan
@@ -2674,29 +2685,42 @@ def admin_loop(state):
                         try: tg_api('deleteMessage', {'chat_id': chat['id'], 'message_id': m['message_id']})
                         except Exception: pass
                         post_panel(state, chat['id'])
+                    elif chat['type'] == 'private' and (cmd in ('/settings', '/panel') or txt == '⚙️ الإعدادات'):
+                        private_panel(chat['id'], (m.get('from') or {}).get('id'))
                     elif cmd == '/start' and chat['type'] == 'private':
-                        tg_api('sendMessage', {'chat_id': chat['id'], 'text': '👋 أهلاً — هذا بوت قناة إشارات الهارمونيك.',
-                                               'reply_markup': {'inline_keyboard': [[{'text': '🌐 افتح الموقع', 'url': SITE_URL}]]}})
+                        tg_api('sendMessage', {'chat_id': chat['id'], 'reply_markup': PRIV_KB,
+                                               'text': '👋 أهلاً — هذا بوت قناة إشارات الهارمونيك.\n⚙️ الإعدادات: الزر تحت (للمشرفين)\n🌐 الموقع: زر Open أو الزر تحت'})
                 q = u.get('callback_query')
                 if q:
                     msg = q.get('message') or {}; chat_id = msg.get('chat', {}).get('id'); frm = q.get('from', {})
                     data = str(q.get('data', ''))
-                    if chat_id != state.get('admin_chat') or not data.startswith('s:'):
+                    priv = msg.get('chat', {}).get('type') == 'private'
+                    if (chat_id != state.get('admin_chat') and not priv) or not data.startswith('s:'):
                         tg_api('answerCallbackQuery', {'callback_query_id': q['id'], 'text': 'غير مسموح'}); continue
                     if frm.get('id') not in channel_admin_ids():
                         tg_api('answerCallbackQuery', {'callback_query_id': q['id'], 'text': '⛔ للمشرفين فقط', 'show_alert': True}); continue
                     if data == 's:nop':
                         tg_api('answerCallbackQuery', {'callback_query_id': q['id']}); continue
                     who = (frm.get('first_name', '') + ' ' + frm.get('last_name', '')).strip() or frm.get('username', '?')
-                    PANEL['at'] = time.time()
-                    if data in ('s:op', 's:cl'): PANEL['open'] = data == 's:op'; lab = None
+                    if priv and data == 's:cl':
+                        tg_api('answerCallbackQuery', {'callback_query_id': q['id']})
+                        try: tg_api('deleteMessage', {'chat_id': chat_id, 'message_id': msg['message_id']})
+                        except Exception: pass
+                        continue
+                    if not priv: PANEL['at'] = time.time()
+                    if data in ('s:op', 's:cl'):
+                        lab = None
+                        if not priv: PANEL['open'] = data == 's:op'
                     else: lab = None if data == 's:rf' else admin_apply(state, data, who)
                     if lab:
                         PANEL['hist'] = (PANEL['hist'] + [f'{who}: {lab[0]} {lab[1]} ← {lab[2]} ({t3(int(time.time() * 1000)):%m-%d %H:%M})'])[-10:]
                         state['panel_hist'] = PANEL['hist']
                     tg_api('answerCallbackQuery', {'callback_query_id': q['id'], 'text': (f'تم ✅ {lab[0]}: {lab[2]}' if lab else '')})
-                    try: tg_api('editMessageText', {'chat_id': chat_id, 'message_id': msg['message_id'], 'text': admin_text(), 'reply_markup': admin_kb()})
+                    try: tg_api('editMessageText', {'chat_id': chat_id, 'message_id': msg['message_id'], 'text': admin_text(True if priv else None), 'reply_markup': admin_kb(True if priv else None)})
                     except Exception: pass
+                    if lab and priv and state.get('panel_msg'):      # keep the channel's pinned summary in step
+                        try: tg_api('editMessageText', {'chat_id': state['panel_chat'], 'message_id': state['panel_msg'], 'text': admin_text(), 'reply_markup': admin_kb()})
+                        except Exception: pass
                     if lab:
                         log(f'ADMIN {who}: {lab[0]} {lab[1]} -> {lab[2]}')
                         tg_private(f'✏️ {who} غيّر {lab[0]}: {lab[1]} ← {lab[2]}')
