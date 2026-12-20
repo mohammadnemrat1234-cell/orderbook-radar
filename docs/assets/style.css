@@ -325,3 +325,45 @@ body.light .tabs a.on{color:#1d4ed8}
 .bt-row label{display:flex;align-items:center;gap:6px;font-weight:600;font-size:13px}
 .bt-row select,.bt-row input[type=date]{background:rgba(255,255,255,.05);border:1px solid var(--line2);color:inherit;border-radius:10px;padding:8px 10px;font:inherit}
 .bt-out .kgrid{margin-top:6px}
+
+/* ===== paper trading in a spot-trading layout (site identity: deep navy + electric blue/cyan) ===== */
+.spot{max-width:760px;margin:0 auto;padding:0 2px 20px;font-family:var(--mono)}
+.sp-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 4px 2px}
+.sp-pair{display:flex;align-items:baseline;gap:4px;font-size:20px;color:var(--text);background:none;border:0;padding:4px 0}
+.sp-pair b{font-weight:800;letter-spacing:.02em}.sp-pair span{color:var(--muted);font-size:14px}.sp-pair i{font-style:normal;color:var(--muted);font-size:13px}
+.sp-seg{display:flex;background:rgba(255,255,255,.05);border:1px solid var(--line2);border-radius:10px;padding:2px}
+.sp-seg button{border:0;background:none;color:var(--muted);font:700 12px var(--mono);padding:6px 10px;border-radius:8px}
+.sp-seg button.on{background:linear-gradient(135deg,#2563eb,#06b6d4);color:#fff}
+.sp-price{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:2px 4px 10px;border-bottom:1px solid var(--line)}
+.sp-last{font-size:30px;font-weight:800;line-height:1.1}.sp-chg{font-size:13px;margin-top:3px}
+.sp-stats{display:grid;gap:3px;text-align:right;font-size:11px}
+.sp-stats div{display:flex;justify-content:space-between;gap:10px}.sp-stats span{color:var(--muted)}.sp-stats b{font-weight:600}
+.sp-list{max-height:300px;overflow:auto;border:1px solid var(--line2);border-radius:12px;margin:6px 0;background:var(--panel2)}
+.sp-list button{display:flex;align-items:center;gap:6px;width:100%;border:0;border-bottom:1px solid var(--line);background:none;color:var(--text);padding:10px 12px;font:600 13px var(--mono)}
+.sp-list button i{color:#22d3ee;font-style:normal;font-size:10px}.sp-list button em{margin-left:auto;font-style:normal}
+.sp-chart{height:300px;margin:8px 0;border-radius:12px;overflow:hidden;border:1px solid var(--line)}
+.sp-chart canvas{width:100%;height:100%;display:block}
+.sp-mid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.sp-book,.sp-wallet{border:1px solid var(--line);border-radius:12px;padding:8px;background:var(--panel);font-size:11px}
+.sp-bh{display:flex;justify-content:space-between;color:var(--muted);padding:0 2px 4px}
+.sp-bl{position:relative;display:flex;justify-content:space-between;padding:2px;line-height:1.35}
+.sp-bl i{position:absolute;top:0;bottom:0;right:0;opacity:.14;border-radius:3px}
+.sp-bl.dn i{background:#f43f5e}.sp-bl.up i{background:#22c55e}.sp-bl.dn span:first-of-type{color:#fb7185}.sp-bl.up span:first-of-type{color:#4ade80}
+.sp-bl span{position:relative}
+.sp-bmid{text-align:center;font-size:15px;padding:5px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin:3px 0}
+.sp-wt{color:var(--muted);font-size:10px;letter-spacing:.08em;text-transform:uppercase;margin-bottom:4px}
+.sp-wr{display:flex;justify-content:space-between;gap:6px;padding:2px 0}.sp-wr span{color:var(--muted)}.sp-wr b{font-weight:600}
+.sp-lv{margin-top:8px;padding-top:6px;border-top:1px solid var(--line)}
+.sp-tabs{display:flex;gap:4px;margin:12px 0 0;border-bottom:1px solid var(--line)}
+.sp-tabs button{border:0;background:none;color:var(--muted);font:700 13px var(--mono);padding:9px 8px;border-bottom:2px solid transparent}
+.sp-tabs button.on{color:var(--text);border-bottom-color:#22d3ee}
+.sp-r{display:grid;grid-template-columns:1.2fr 1.4fr .8fr;gap:8px;padding:10px 4px;border-bottom:1px solid var(--line);font-size:11px;cursor:pointer}
+.sp-c1{display:flex;flex-direction:column;gap:3px}.sp-c1 b{font-size:13px}
+.sp-c2{display:grid;grid-template-columns:auto 1fr;gap:2px 8px}.sp-c2 span{color:var(--muted)}.sp-c2 b{font-weight:600;text-align:right}
+.sp-c3{text-align:right}.sp-c3 b{font-size:13px}
+.sp-tag{align-self:flex-start;font-size:10px;padding:1px 6px;border-radius:5px}
+.sp-tag.buy{background:rgba(34,197,94,.14);color:#4ade80}.sp-tag.sell{background:rgba(244,63,94,.14);color:#fb7185}
+.sp-empty{padding:26px;text-align:center;color:var(--muted)}
+.sp-note{font-family:var(--ar);font-size:12px;color:var(--muted);margin-top:12px;line-height:1.7}
+body.light .sp-book,body.light .sp-wallet{background:#fff}
+@media (max-width:760px){.tabs{grid-template-columns:repeat(6,1fr)}.tabs a{font-size:10px}}

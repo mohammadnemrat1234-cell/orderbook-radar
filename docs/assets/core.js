@@ -72,7 +72,7 @@ Object.assign(HS, { $, esc, fp, pc, big, base, tz, fmtT, fmtD, ago, decOf });
 const S = HS.S = {
   coins: COINS.slice(), ticks: {}, missing: [], offset: 0,
   px: {}, dir: {}, pulse: {}, chg: {}, qv: {}, open24: {},
-  scans: new Map(), replay: new Map(), links: [],
+  scans: new Map(), replay: new Map(), links: [], hi24: {}, lo24: {}, vol24: {},
   phase: 'init', prog: { phase: '', done: 0, total: 0 }, cycle: 0, lastScanAt: 0, scanMs: 0, replayAt: 0, replayMs: 0,
   logs: [], events: [], pipe: null,
   ws: null, wsState: 'off', subs: new Set(), msgs: 0, msgSec: [], lat: [], rtt: null, weight: null, raw: '',
@@ -145,7 +145,7 @@ async function pollPrices() {
 async function poll24() {
   try {
     const j = await getJSON(`${API}/ticker/24hr?type=MINI&symbols=${symParam()}`);
-    for (const r of j) { S.open24[r.symbol] = +r.openPrice; S.qv[r.symbol] = +r.quoteVolume; if (S.px[r.symbol] === undefined) S.px[r.symbol] = +r.lastPrice; S.chg[r.symbol] = 100 * (+r.lastPrice / +r.openPrice - 1); }
+    for (const r of j) { S.open24[r.symbol] = +r.openPrice; S.qv[r.symbol] = +r.quoteVolume; S.hi24[r.symbol] = +r.highPrice; S.lo24[r.symbol] = +r.lowPrice; S.vol24[r.symbol] = +r.volume; if (S.px[r.symbol] === undefined) S.px[r.symbol] = +r.lastPrice; S.chg[r.symbol] = 100 * (+r.lastPrice / +r.openPrice - 1); }
     S.t24At = Date.now();
   } catch (e) { HS.log('err', '24h stats failed: ' + e.message); }
 }
