@@ -1221,9 +1221,10 @@ DIRECTION = 'Bullish Patterns'       # bullish (spot) patterns only
 PROSPECTIVE_THRESHOLD = 1.0
 MIN_STRENGTH = 0                     # 0-8: every strength is accepted (live value from docs/settings.json)
 MIN_STOP_LOSS, MAX_STOP_LOSS = 1.0, 4.0   # % from the average entry (or the single entry), both inclusive
-MINIMUM_RRR = 'All Ratios'
+MINIMUM_RRR = '1:1'
 APEX_NEAR_PCT = 0.6                  # near-entry APEX zone: ENTRY 1 < price <= ENTRY 1 * 1.006
 APEX_STOP_TARGET = 4                 # no more APEX once price reaches T4 before entry
+BOLT_OFF = True                      # no Lightning Bolt notifications at all (Mohammad, 21-12-2026)
 GMT3 = timezone(timedelta(hours=3))  # every time in the channel is GMT+3
 POLL_SEC = 15                        # live price check interval
 MAX_TRACK_DAYS = 30                  # a pattern that never fills is dropped silently after this (open trades never)
@@ -1439,11 +1440,13 @@ def _validated(j):
     if isinstance(j.get('timeframes'), list):
         tfs = [x for x in ALLOWED_TFS if x in j['timeframes']]
         if tfs: out['timeframes'] = tfs
+    if isinstance(j.get('freechart_hide'), list):
+        out['freechart_hide'] = tuple(str(x).upper().replace('USDT', '').strip() for x in j['freechart_hide'] if str(x).strip())[:300]
     return out
 
 def refresh_remote_settings(force=False):
     """Read the settings saved from the website. Checked every 5 minutes; never crashes the bot."""
-    global _remote_last, _remote_checked, CHANNEL_ON, STRENGTH_ALERTS, TRADING_ON, VISIBLE_PATTERNS
+    global _remote_last, _remote_checked, CHANNEL_ON, STRENGTH_ALERTS, TRADING_ON, VISIBLE_PATTERNS, FREECHART_HIDE
     global MIN_STRENGTH, MIN_STOP_LOSS, MAX_STOP_LOSS, MINIMUM_RRR, PROSPECTIVE_THRESHOLD
     global TIMEFRAMES, APEX_NEAR_PCT, APEX_STOP_TARGET, CATCHUP_HOURS_ON_START, TRADE_USDT, MAX_OPEN_TRADES, DAILY_MAX_LOSS_USDT
     if not USE_REMOTE_SETTINGS or (not force and time.time() - _remote_checked < 300): return
@@ -1462,7 +1465,7 @@ def refresh_remote_settings(force=False):
     first = _remote_last is None; _remote_last = v
     if not first: _qual_reset = True     # new filters: don't post every old pattern that now happens to qualify
     CHANNEL_ON = v.get('channel_on', CHANNEL_ON); STRENGTH_ALERTS = v.get('upgrade_alerts', STRENGTH_ALERTS)
-    TRADING_ON = v.get('trading_on', TRADING_ON); VISIBLE_PATTERNS = v.get('patterns', VISIBLE_PATTERNS)
+    TRADING_ON = v.get('trading_on', TRADING_ON); VISIBLE_PATTERNS = v.get('patterns', VISIBLE_PATTERNS); FREECHART_HIDE = v.get('freechart_hide', FREECHART_HIDE)
     MIN_STRENGTH = v.get('min_strength', MIN_STRENGTH); TIMEFRAMES = list(v.get('timeframes', TIMEFRAMES))
     MIN_STOP_LOSS = v.get('min_stop_loss', MIN_STOP_LOSS); MAX_STOP_LOSS = v.get('max_stop_loss', MAX_STOP_LOSS)
     MINIMUM_RRR = v.get('minimum_rrr', MINIMUM_RRR); PROSPECTIVE_THRESHOLD = v.get('prospective_threshold', PROSPECTIVE_THRESHOLD)
@@ -1501,6 +1504,7 @@ def site_link(info, mode):
 def tv_web(sym, tf): return f'https://www.tradingview.com/chart/?symbol=BINANCE:{sym}&interval={TV_INTERVAL.get(tf, "60")}'
 def binance_link(sym): return f'https://app.binance.com/en/trade/{sym[:-4]}_USDT?type=spot'
 def freechart_link(sym): return f'https://thefreechart.com/chart?symbol=BINANCE:{sym}&layout={FREECHART_LAYOUT}'
+FREECHART_HIDE = ('XPL',)   # coins with no SPOT pair on The Free Chart (futures only): no button for them, never a futures link
 def chartavia_link(sym): return f'https://chartavia.com/chart?symbol={sym}'
 
 def buttons_for(info):
@@ -1509,7 +1513,8 @@ def buttons_for(info):
     detail = site_link(info, 'p') if SITE_OK else tv_web(sym, tf)
     return [[{'text': '📊 Signal Details', 'url': detail, 'style': 'primary'}],
             [{'text': '📈 TradingView', 'url': tv_web(sym, tf)}, {'text': '🟡 Binance', 'url': binance_link(sym)}],
-            [{'text': '📉 The Free Chart', 'url': freechart_link(sym)}, {'text': '📐 Chartavia', 'url': chartavia_link(sym)}]]
+            ([{'text': '📉 The Free Chart', 'url': freechart_link(sym)}] if sym[:-4] not in FREECHART_HIDE else [])
+            + [{'text': '📐 Chartavia', 'url': chartavia_link(sym)}]]
 
 
 # ---------------- Market data (cached to disk) ----------------
@@ -1748,7 +1753,7 @@ def publish_signal(info, state):
     info['det_msg'] = det if det and det > 0 else None
     return True
 
-def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS):
+def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS, cyc=None):
     candles = closed_candles(sym, tf, now_ms)
     if len(candles) < 100: return 0
     cfg = make_settings(tick)
@@ -1785,6 +1790,7 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS):
     curq = []
     for r in res.records():
         if r['category'] != 'Prospective' or r['formed_bar'] is None or r['direction'] != 'Bullish': continue
+        if r['kind'] == 7 and BOLT_OFF: continue          # Lightning Bolt notifications are switched off
         key = alert_key(sym, tf, r['direction'], r['name'], r['x_time'], r['a_time'], r['b_time'], r['c_time'])
         curq.append(key)
         fresh = r['formed_bar'] >= last - (catchup - 1)
@@ -1793,8 +1799,6 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS):
         lv = level_key(sym, r['name'], r['e1'], r['e2'])
         with LOCK:
             if key in state['sent']: continue
-            if lv in state.setdefault('sent_lv', {}):        # same type + pair + entries already published (any timeframe)
-                state['sent'][key] = time.time(); continue
         late_min = None
         if r['formed_bar'] < last and not upgraded:
             late_min = int((now_ms - (int(cs[r['formed_bar']].timestamp) + TF_MS[tf])) / 60000)
@@ -1820,18 +1824,28 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS):
                             'e1e': e1e if early_ok else None, 'e2e': e2e if early_ok else None, 'sle': sle if early_ok else None,
                             'tgt_e': [p1] + list(src.targets[:6]) if early_ok else None}
             if not preview: info.update(e1=p1, e2=p2, sl=src.sl, targets=list(src.targets))
-        if not publish_signal(info, state): continue
-        sent += 1
-        log(f'SIGNAL sent: {sym} {tf} {r["name"]} strength {info["strength"]}/8' + (f' (missed, {late_min} min ago)' if late_min else ''))
-        with LOCK:
-            state['sent'][key] = time.time(); state['sent_lv'][lv] = time.time()
-            info.update(state='armed', last_min=formed_ms, near_min=None, created=time.time(), events=[])
-            state['track'][key] = info
-        save_state(state)                             # saved at once: a restart must never re-send it
-        log_track('signal', info)
-        trader_on_signal(info, state)
+        if cyc is not None:
+            if r['kind'] == 7: cyc['bolts'].append((info, key, lv)); continue      # decided at the end of the cycle
+            cyc['other'].add((sym, formed_ms))
+        sent += publish_candidate(info, key, lv, state)
     with LOCK: state['qual'][qk] = curq
     return sent
+
+def publish_candidate(info, key, lv, state):
+    with LOCK:
+        if key in state['sent']: return 0
+        if lv in state.setdefault('sent_lv', {}):     # same type + pair + entries already published (any timeframe)
+            state['sent'][key] = time.time(); return 0
+    if not publish_signal(info, state): return 0
+    log(f'SIGNAL sent: {info["sym"]} {info["tf"]} {info["name"]} strength {info["strength"]}/8' + (f' (missed, {info["late_min"]} min ago)' if info.get('late_min') else ''))
+    with LOCK:
+        state['sent'][key] = time.time(); state['sent_lv'][lv] = time.time()
+        info.update(state='armed', last_min=info['formed_close_ms'], near_min=None, created=time.time(), events=[])
+        state['track'][key] = info
+    save_state(state)                                 # saved at once: a restart must never re-send it
+    log_track('signal', info)
+    trader_on_signal(info, state)
+    return 1
 
 def _safe_fetch(sym, tf, now_ms):
     try: closed_candles(sym, tf, now_ms)
@@ -1846,7 +1860,7 @@ def run_cycle(tfs, ticks, state, catchup_hours=0, bars=None):
         with LOCK: state['qual'] = {}
         _qual_reset = False
     now_ms = int(time.time() * 1000)
-    total = 0
+    total = 0; cyc = {'bolts': [], 'other': set()}
     from concurrent.futures import ThreadPoolExecutor
     for tf in sorted(tfs, key=lambda x: TF_ORDER.index(x) if x in TF_ORDER else 99):
         with ThreadPoolExecutor(4) as ex:
@@ -1854,9 +1868,18 @@ def run_cycle(tfs, ticks, state, catchup_hours=0, bars=None):
         for sym, tick in ticks.items():
             cb = max(CATCHUP_BARS, int(round(catchup_hours * 3_600_000 / TF_MS[tf]))) if catchup_hours else CATCHUP_BARS
             if bars and bars.get(tf): cb = max(cb, bars[tf])     # candles skipped while a long cycle was running
-            try: total += scan_symbol(sym, tf, tick, now_ms, state, cb)
+            try: total += scan_symbol(sym, tf, tick, now_ms, state, cb, cyc)
             except Exception as e: log(f'{sym} {tf}: error {e!r}')
         log(f'{tf}: scanned {len(ticks)} coins, signals this cycle: {total}')
+    # Suhaib's rule: a Lightning Bolt that appears at the same time, on the same coin, as another pattern
+    # (any timeframe, any strength) is dropped; only the other pattern is sent.
+    for info, key, lv in cyc['bolts']:
+        if (info['sym'], info['formed_close_ms']) in cyc['other']:
+            with LOCK: state['sent'][key] = time.time()
+            log(f'BOLT dropped (another pattern at the same time): {info["sym"]} {info["tf"]}')
+            continue
+        try: total += publish_candidate(info, key, lv, state)
+        except Exception as e: log(f'{info["sym"]} bolt publish error {e!r}')
     save_state(state)
 
 
@@ -2018,8 +2041,11 @@ def monitor_once(state):
     for k, tr in live.items():
         try:
             legacy_fix(tr); tr.setdefault('events', [])
+            if BOLT_OFF and (tr.get('kind') == 7 or tr.get('name') == 'Lightning Bolt'):
+                tr['state'] = 'done'; tr['frozen'] = True; tr['reason'] = 'Lightning Bolt notifications switched off'
             s_items, s_frozen, s_det = tr.get('items'), tr.get('frozen'), tr.get('det_msg')
-            if tr['state'] != 'intrade' and time.time() - tr['created'] > MAX_TRACK_DAYS * 86400:
+            if tr['state'] == 'done': pass
+            elif tr['state'] != 'intrade' and time.time() - tr['created'] > MAX_TRACK_DAYS * 86400:
                 tr['state'] = 'done'; tr['reason'] = f'no entry within {MAX_TRACK_DAYS} days (tracking ended)'
             else:
                 data = binance('/api/v3/klines', {'symbol': tr['sym'], 'interval': '1m', 'startTime': tr['last_min'], 'limit': 1000})

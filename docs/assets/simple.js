@@ -108,7 +108,8 @@ function sigMount(el, arg) {
     <div class="apps">
       <a class="app" href="${esc(L.tv.app)}" ${HS.mobile ? '' : 'target="_blank"'}><span class="ic" style="background:#131722">📊</span><div>TradingView<small>الشارت على نفس الفريم</small></div><span class="ar">‹</span></a>
       <a class="app" href="${esc(L.bn.app)}" ${HS.mobile ? '' : 'target="_blank"'}><span class="ic" style="background:#2b2412">🟡</span><div>Binance<small>صفحة التداول الفوري</small></div><span class="ar">‹</span></a>
-      <a class="app" href="${esc(L.tf.app)}" ${HS.mobile ? '' : 'target="_blank"'}><span class="ic" style="background:#0f2a22">📈</span><div>The Free Chart<small>نفس تخطيط صهيب</small></div><span class="ar">‹</span></a>
+      ${L.tfHide ? '' : `<a class="app" href="${esc(L.tf.app)}" ${HS.mobile ? '' : 'target="_blank"'}><span class="ic" style="background:#0f2a22">📈</span><div>The Free Chart<small>نفس تخطيط صهيب</small></div><span class="ar">‹</span></a>`}
+      <a class="app" href="${esc(L.cv.app)}" target="_blank" rel="noopener"><span class="ic" style="background:#1d1638">📐</span><div>Chartavia<small>شارتافيا</small></div><span class="ar">‹</span></a>
       <a class="app" href="#/terminal" id="toTerm"><span class="ic" style="background:#0b1f3a">⚡</span><div>الترمينال الحي<small>دفتر الأوامر والصفقات لحظة بلحظة</small></div><span class="ar">‹</span></a>
       <a class="app primary" href="${CHANNEL}" target="_blank" rel="noopener">انضم إلى القناة</a>
     </div>

@@ -77,7 +77,7 @@ function Settings(o) {
     calculated_bars: 400, lookback: 140, major: 8, minor: 2, max_a: 16, rsi_length: 14,
     macd_fast: 12, macd_slow: 26, macd_signal: 9, ob_length: 5, ob_keep: 25, mitigation: 'Wick',
     max_active: 120, max_draw: 30, tick_size: null, visible: NAMES.slice(), overlap_mode: "Don't Repeat Same Pattern",
-    lightning_bolt_prz: 'Both', crab_entry: '1.618', patterns_type: 'Bullish Patterns', minimum_rrr: 'All Ratios',
+    lightning_bolt_prz: 'Both', crab_entry: '1.618', patterns_type: 'Bullish Patterns', minimum_rrr: '1:1',
     min_stop_loss: 1., max_stop_loss: 4., stop_loss_method: 'Below OBs', stop_loss_type: 'Candle Close',
     trailing_type: '2-Target Trailing', entry1_as_target: true, min_strength: 0,
     prospective_threshold: 1., statuses: ['Prospective', 'Active (Entry Valid)'], high_precision_only: false,
