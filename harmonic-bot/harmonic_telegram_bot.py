@@ -2506,8 +2506,13 @@ def admin_values():
 def bolt_off():
     return 'Lightning Bolt' not in (VISIBLE_PATTERNS or NAMES)
 
+PANEL = {'open': False, 'at': 0, 'hist': []}
 def admin_text():
     v = admin_values()
+    if not PANEL['open']:
+        return (f'⚙️ إعدادات القناة (للمشرفين) — القوة {v["min_strength"]}+ · RRR {v["minimum_rrr"]} · الستوب {v["min_stop_loss"]:g}–{v["max_stop_loss"]:g}% · '
+                f'{" ".join(v["timeframes"])} · {"تعمل ✅" if v["channel_on"] else "متوقفة ⛔"}'
+                + (f'\n✏️ آخر تعديل: {PANEL["hist"][-1]}' if PANEL['hist'] else ''))
     return ('⚙️ لوحة إعدادات القناة — للمشرفين فقط\n'
             '(اضغط أي زر للتغيير، ويطبَّق فوراً على الإشارات الجديدة)\n\n'
             f'📡 القناة: {"تعمل ✅" if v["channel_on"] else "متوقفة ⛔"}\n'
@@ -2520,9 +2525,11 @@ def admin_text():
             f'🔔 APEX: عند {v["apex_near_pct"]:g}% فوق الدخول · يتوقف عند T{v["apex_stop_target"]}\n'
             f'📈 تنبيهات تغيّر القوة: {"نعم" if v["upgrade_alerts"] else "لا"}\n'
             f'⏪ الإشارات الفائتة عند التشغيل: آخر {v["catchup_hours"]:g} ساعات\n'
-            f'\n{time_line(int(time.time() * 1000))}')
+            + ('\n\n✏️ آخر التعديلات:\n' + '\n'.join(PANEL['hist'][-3:]) if PANEL['hist'] else ''))
 
 def admin_kb():
+    if not PANEL['open']:
+        return {'inline_keyboard': [[{'text': '⚙️ الإعدادات', 'callback_data': 's:op'}, {'text': '🌐 الموقع', 'url': SITE_URL}]]}
     v = admin_values(); ck = lambda on: '✅ ' if on else ''
     H = lambda t: [{'text': f'━━ {t} ━━', 'callback_data': 's:nop'}]
     kb = [[{'text': ('⛔ أوقف إرسال الإشارات' if v['channel_on'] else '▶️ شغّل إرسال الإشارات'), 'callback_data': 's:ch'}]]
@@ -2547,7 +2554,7 @@ def admin_kb():
     kb.append(H('📈 تنبيهات وإعادة تشغيل'))
     kb.append([{'text': ('✅ ' if v['upgrade_alerts'] else '⬜ ') + 'تنبيهات تغيّر القوة', 'callback_data': 's:ua'}])
     kb.append([{'text': ck(v['catchup_hours'] == h) + f'فائتة {h:g} س', 'callback_data': f's:cu:{h:g}'} for h in (0, 1, 3, 6)])
-    kb.append([{'text': '🔄 تحديث اللوحة', 'callback_data': 's:rf'}, {'text': '🌐 افتح الموقع', 'url': SITE_URL}])
+    kb.append([{'text': '🔼 إخفاء الإعدادات', 'callback_data': 's:cl'}, {'text': '🌐 افتح الموقع', 'url': SITE_URL}])
     return {'inline_keyboard': kb}
 
 def gh_save_settings(changes, who):
@@ -2615,7 +2622,7 @@ def channel_admin_ids():
         except Exception as e: log(f'channel admins: {e}')
     return _chan_admins['ids']
 
-PANEL_V = 2
+PANEL_V = 3
 def post_panel(state, chat_id):
     r = tg_api('sendMessage', {'chat_id': chat_id, 'text': admin_text(), 'reply_markup': admin_kb(), 'disable_notification': True})
     mid = r['result']['message_id']
@@ -2630,11 +2637,25 @@ def admin_loop(state):
     try:
         chan = tg_api('getChat', {'chat_id': CHAT_ID})['result']['id']
         state['admin_chat'] = chan
-        if state.get('panel_v') != PANEL_V or state.get('panel_chat') != chan or not state.get('panel_msg'): post_panel(state, chan)
+        PANEL['hist'] = list(state.get('panel_hist') or [])
+        ok = False
+        if state.get('panel_chat') == chan and state.get('panel_msg'):
+            try: tg_api('editMessageText', {'chat_id': chan, 'message_id': state['panel_msg'], 'text': admin_text(), 'reply_markup': admin_kb()}); ok = True
+            except Exception as e:
+                body = ''
+                try: body = e.read().decode()
+                except Exception: pass
+                ok = 'not modified' in body or '400' not in str(e)
+        if not ok: post_panel(state, chan)
+        state['panel_v'] = PANEL_V
     except Exception as e:
         log(f'settings panel: {e}')
     while True:
         if not is_current(): return
+        if PANEL['open'] and time.time() - PANEL['at'] > 300 and state.get('panel_msg'):     # auto-hide after 5 idle minutes
+            PANEL['open'] = False
+            try: tg_api('editMessageText', {'chat_id': state['panel_chat'], 'message_id': state['panel_msg'], 'text': admin_text(), 'reply_markup': admin_kb()})
+            except Exception: pass
         try:
             ups = http_json(f'https://api.telegram.org/bot{BOT_TOKEN}/getUpdates?timeout=25&offset={off}&allowed_updates='
                             + urllib.parse.quote(json.dumps(['message', 'channel_post', 'callback_query'])), timeout=40).get('result', [])
@@ -2667,14 +2688,18 @@ def admin_loop(state):
                     if data == 's:nop':
                         tg_api('answerCallbackQuery', {'callback_query_id': q['id']}); continue
                     who = (frm.get('first_name', '') + ' ' + frm.get('last_name', '')).strip() or frm.get('username', '?')
-                    lab = None if data == 's:rf' else admin_apply(state, data, who)
-                    tg_api('answerCallbackQuery', {'callback_query_id': q['id'], 'text': (f'تم ✅ {lab[0]}: {lab[2]}' if lab else 'محدّثة')})
+                    PANEL['at'] = time.time()
+                    if data in ('s:op', 's:cl'): PANEL['open'] = data == 's:op'; lab = None
+                    else: lab = None if data == 's:rf' else admin_apply(state, data, who)
+                    if lab:
+                        PANEL['hist'] = (PANEL['hist'] + [f'{who}: {lab[0]} {lab[1]} ← {lab[2]} ({t3(int(time.time() * 1000)):%m-%d %H:%M})'])[-10:]
+                        state['panel_hist'] = PANEL['hist']
+                    tg_api('answerCallbackQuery', {'callback_query_id': q['id'], 'text': (f'تم ✅ {lab[0]}: {lab[2]}' if lab else '')})
                     try: tg_api('editMessageText', {'chat_id': chat_id, 'message_id': msg['message_id'], 'text': admin_text(), 'reply_markup': admin_kb()})
                     except Exception: pass
                     if lab:
-                        tg_api('sendMessage', {'chat_id': chat_id, 'reply_to_message_id': msg['message_id'], 'disable_notification': True,
-                                               'text': f'✏️ {who} غيّر {lab[0]}: {lab[1]} ← {lab[2]}\n{time_line(int(time.time() * 1000))}'})
                         log(f'ADMIN {who}: {lab[0]} {lab[1]} -> {lab[2]}')
+                        tg_private(f'✏️ {who} غيّر {lab[0]}: {lab[1]} ← {lab[2]}')
             except Exception as e:
                 log(f'admin update error: {e!r}')
         if ups: save_state(state)
