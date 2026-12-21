@@ -90,6 +90,18 @@ function listMount(el) {
   for (const b of el.querySelectorAll('.segs button')) b.onclick = () => { tab = b.dataset.t; for (const x of el.querySelectorAll('.segs button')) x.classList.toggle('on', x === b); listSlow(); };
   listSlow();
 }
+// Suhaib's order (whatever the strength): prospective → APEX zone → inside the entry zone (E1..SL) → took the entry and bounced above it
+function grp(r) {
+  const p = S.px[r.sym], k = HS.liveState(r).k;
+  if (k === 'tp' || k === 'off') return 5;
+  const entered = r.category === 'Active (Entry Valid)' || r.result === 'open';
+  if (p == null) return 4;
+  if (p <= r.e1) return p > r.sl ? 2 : 4;
+  if (entered) return 3;
+  return p <= r.e1 * HS.apexMul() ? 1 : 0;
+}
+const GRP_AR = ['🔔 نموذج استباقي', '🟡 في منطقة APEX', '🎯 في منطقة الدخول (E1 → SL)', '↗️ أخذ الدخول وارتد', '', ''];
+const byGrp = (a, b) => grp(a) - grp(b) || Math.abs(HS.dist(a) ?? 99) - Math.abs(HS.dist(b) ?? 99);
 function card(r, near, cust) {
   const st = HS.liveState(r), d = HS.dist(r), p = S.px[r.sym];
   const t1 = r.targets[0], w = p == null ? 0 : Math.max(0, Math.min(100, (t1 - p) / (t1 - r.e1) * 100));
@@ -115,12 +127,13 @@ function listSlow() {
   if (fAll && tab === 'q') for (const tf in OTH) if (tf !== TF) items.push(...OTH[tf].recs);
   if (fq) items = items.filter(r => base(r.sym).toUpperCase().startsWith(fq));
   if (fEntry) items = items.filter(r => { const k = HS.liveState(r).k; return k === 'in'; });
-  items.sort((a, b) => (HS.dist(a) ?? 99) - (HS.dist(b) ?? 99));
+  items.sort(byGrp);
   const loading = fAll && Object.values(OTH).some(o => o.loading);
   $('#fNote').innerHTML = [fEntry ? '🎯 يظهر فقط ما وصل سعره للدخول 1 أو دخل الصفقة ولم يحقق هدفاً بعد' : '',
     fAll ? (tab === 'q' ? `🕐 كل الفريمات: ${TF} محسوب لحظياً على جهازك، والباقي من إشارات البوت (يتحدّث كل ساعة)${loading ? ' — جارٍ التحميل…' : ''}` : '🕐 "قريبة من التأهل" للفريم المختار فقط') : '',
     (fq || fEntry || fAll) ? `النتيجة: <b class="num">${items.length}</b>` : ''].filter(Boolean).join('<br>');
-  $('#list').innerHTML = items.length ? items.map(r => card(r, tab === 'n', tab === 'c')).join('') : tab === 'c' && !scanning ? '<div class="card empty">لا يوجد نماذج بهذه الشروط الآن — جرّب توسيع الفلتر.</div>' :
+  let lastG = -1;
+  $('#list').innerHTML = items.length ? items.map(r => { const g = grp(r), h = g !== lastG && GRP_AR[g] ? `<div class="grph">${GRP_AR[g]}</div>` : ''; lastG = g; return h + card(r, tab === 'n', tab === 'c'); }).join('') : tab === 'c' && !scanning ? '<div class="card empty">لا يوجد نماذج بهذه الشروط الآن — جرّب توسيع الفلتر.</div>' :
     `<div class="card empty">${scanning || S.scans.size < S.coins.length ? 'جارٍ فحص السوق… تظهر الإشارات هنا فور تأهلها' : tab === 'q' ? `لا توجد إشارة مؤهلة الآن.<br><span class="dim">وُجد <span class="num">${all.length}</span> نموذج حي، ولم يجتز أيٌّ منها كل الشروط.</span>` : 'لا يوجد نماذج قريبة الآن.'}</div>`;
 }
 HS.views.signals = { mount: listMount, unmount: () => { root = null; }, slow: listSlow, onData: (t) => { if (t === 'scan' || t === 'scanDone') listSlow(); } };
