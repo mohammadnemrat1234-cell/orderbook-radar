@@ -386,3 +386,4 @@ body.light .bt-set .chip input:checked+span{color:#1d4ed8}
 .chipb.on{background:#f5b942;color:#111;border-color:#f5b942;font-weight:700}.pill.tfo{background:rgba(245,185,66,.18);color:#f5b942}
 #tgOut{position:fixed;left:10px;right:10px;bottom:74px;z-index:999;display:flex;align-items:center;gap:8px;padding:9px 10px;border-radius:14px;background:#1d2433;border:1px solid rgba(245,185,66,.45);box-shadow:0 6px 24px rgba(0,0,0,.45);font-size:13px;direction:rtl}
 #tgOut span{flex:1}#tgOut button{padding:8px 12px;border-radius:10px;border:0;background:#f5b942;color:#111;font:inherit;font-weight:700;cursor:pointer}#tgOut a{color:#8b93a7;text-decoration:none;padding:4px 6px}
+.chipb.sm{flex:0 0 auto;padding:6px 11px;font-size:12.5px}.cfl{font-size:12.5px;margin:10px 0 0;color:#aab2c5}.segs button{font-size:13px}

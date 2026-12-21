@@ -10,6 +10,34 @@ const badgeOf = st => st.k === 'in' || st.k === 'tp' ? 'b-g' : st.k === 'apex' ?
 
 /* ================= signals list ================= */
 let root = null, tab = 'q', fq = '', fEntry = false, fAll = false;
+// custom search (Suhaib): any strength / RRR / stop / pattern / how close — the channel itself keeps its own settings
+const CF = Object.assign({ smin: 0, smax: 8, st: 'near', dmax: 3, rrr: 0, slmax: 0, pats: [] }, (() => { try { return JSON.parse(localStorage.getItem('hs_cf') || '{}'); } catch (e) { return {}; } })());
+const cfSave = () => { try { localStorage.setItem('hs_cf', JSON.stringify(CF)); } catch (e) {} };
+const PAT_ALL = ['Gartley', 'Bat', 'Alt Bat', 'Butterfly', 'Shark', 'Crab', 'Deep Crab', 'Lightning Bolt'];
+function cfMatch(r) {
+  if (r.strength < CF.smin || r.strength > CF.smax) return false;
+  if (CF.pats.length && !CF.pats.includes(r.name)) return false;
+  if (CF.rrr && !(rr(r) >= CF.rrr)) return false;
+  if (CF.slmax && !(slPct(r) <= CF.slmax)) return false;
+  const k = HS.liveState(r).k, d = HS.dist(r);
+  if (k === 'off' || k === 'tp') return false;                          // already ran to the targets
+  if (CF.st === 'entry') return k === 'in';
+  if (CF.st === 'apex') return k === 'apex';
+  if (CF.st === 'near') return k === 'in' || k === 'apex' || (d != null && d <= CF.dmax);
+  return true;
+}
+function cfPanel() {
+  const ch = (grp, val, lab, on) => `<button class="chipb sm${on ? ' on' : ''}" data-cf="${grp}" data-v="${val}">${lab}</button>`;
+  return `<div class="card sfilt" id="cfBox">
+    <div class="eyebrow">🔧 بحث مخصص — أي قوة وأي شروط (القناة تبقى على إعداداتها)</div>
+    <div class="cfl">💪 القوة من</div><div class="sfrow">${[0, 1, 2, 3, 4, 5, 6].map(v => ch('smin', v, v + '+', CF.smin === v)).join('')}</div>
+    <div class="cfl">📍 الحالة</div><div class="sfrow">${[['entry', '🎯 عند الدخول'], ['apex', '🔔 منطقة APEX'], ['near', '📏 قريبة'], ['all', 'الكل']].map(([v, l]) => ch('st', v, l, CF.st === v)).join('')}</div>
+    ${CF.st === 'near' ? `<div class="cfl">📏 قريبة = فوق الدخول بأقل من</div><div class="sfrow">${[1, 2, 3, 5, 10].map(v => ch('dmax', v, v + '%', CF.dmax === v)).join('')}</div>` : ''}
+    <div class="cfl">⚖️ أقل عائد/مخاطرة</div><div class="sfrow">${[[0, 'الكل'], [1, '1:1'], [1.5, '1.5:1'], [2, '2:1']].map(([v, l]) => ch('rrr', v, l, CF.rrr === v)).join('')}</div>
+    <div class="cfl">🛑 الستوب حتى</div><div class="sfrow">${[[0, 'الكل'], [3, '3%'], [4, '4%'], [6, '6%'], [10, '10%']].map(([v, l]) => ch('slmax', v, l, CF.slmax === v)).join('')}</div>
+    <div class="cfl">🧩 النماذج <span class="dim">(بدون اختيار = الكل)</span></div><div class="sfrow">${PAT_ALL.map(n => ch('pats', n, n, CF.pats.includes(n))).join('')}</div>
+    <div class="note" style="margin-top:8px">للفريم المختار فوق (${TF}) · محسوبة لحظياً على جهازك</div></div>`;
+}
 // other timeframes: the bot's own signals from the hourly GitHub build (still waiting or open), with live prices
 const OTH = {}, PAPER = 'https://raw.githubusercontent.com/mohammadnemrat1234-cell/orderbook-radar/data/';
 async function loadOther() {
@@ -39,7 +67,8 @@ function listMount(el) {
       <div class="sfrow"><button class="chipb" id="fEntry">🎯 واصلة للدخول الآن</button>
         <button class="chipb" id="fAll">🕐 كل الفريمات</button></div>
       <div class="note" id="fNote" style="margin-top:6px"></div></div>
-    <div class="segs"><button data-t="q" class="on">مؤهلة الآن <span id="nq" class="num"></span></button><button data-t="n">قريبة من التأهل <span id="nn" class="num"></span></button></div>
+    <div class="segs"><button data-t="q" class="on">مؤهلة الآن <span id="nq" class="num"></span></button><button data-t="n">قريبة من التأهل <span id="nn" class="num"></span></button><button data-t="c">🔧 بحث مخصص <span id="nc" class="num"></span></button></div>
+    <div id="cfWrap"></div>
     <div id="list"></div>
     <div class="card"><div class="eyebrow">كيف تعمل الإشارات</div>
       <div class="note" style="line-height:2">1) <b>نموذج استباقي</b>: يظهر عند إغلاق الشمعة مع منطقة الدخول PRZ والأهداف.<br>2) <b>تنبيه APEX</b>: حين يقترب السعر لمسافة ${HS.SET.apex_near_pct}% فوق الدخول الأول، ويتكرر إن صعد للهدف ثم عاد.<br>3) يتوقف التنبيه عند تنفيذ الدخول الأول أو وصول السعر للهدف ${HS.SET.apex_stop_target}.</div></div>
@@ -51,15 +80,22 @@ function listMount(el) {
   $('#fEntry').onclick = () => { fEntry = !fEntry; sync(); listSlow(); };
   $('#fAll').onclick = () => { fAll = !fAll; sync(); if (fAll) loadOther(); listSlow(); };
   sync(); if (fAll) loadOther();
+  $('#cfWrap').onclick = e => {
+    const b = e.target.closest('[data-cf]'); if (!b) return;
+    const g = b.dataset.cf, v = b.dataset.v;
+    if (g === 'pats') CF.pats = CF.pats.includes(v) ? CF.pats.filter(x => x !== v) : CF.pats.concat(v);
+    else CF[g] = g === 'st' ? v : +v;
+    cfSave(); listSlow();
+  };
   for (const b of el.querySelectorAll('.segs button')) b.onclick = () => { tab = b.dataset.t; for (const x of el.querySelectorAll('.segs button')) x.classList.toggle('on', x === b); listSlow(); };
   listSlow();
 }
-function card(r, near) {
+function card(r, near, cust) {
   const st = HS.liveState(r), d = HS.dist(r), p = S.px[r.sym];
   const t1 = r.targets[0], w = p == null ? 0 : Math.max(0, Math.min(100, (t1 - p) / (t1 - r.e1) * 100));
   const tf = r._tf || TF, formed = r.formed_time ? +r.formed_time + TF_MS[tf] : null;
   return `<a class="scard" href="${tf === TF ? '' : `?tf=${tf}`}#/signal/${r.sym}/${r.e1}">
-    <div class="top"><div class="pair">${base(r.sym)}<span>/USDT</span></div><span class="badge ${near ? 'b-p' : badgeOf(st)}">${near ? 'غير مؤهلة' : st.ar}</span></div>
+    <div class="top"><div class="pair">${base(r.sym)}<span>/USDT</span></div><span class="badge ${near ? 'b-p' : badgeOf(st)}">${near ? 'غير مؤهلة' : st.ar}</span>${cust ? `<span class="badge ${r.qualified ? 'b-g' : 'b-p'}" style="margin-inline-start:6px">${r.qualified ? '📢 بالقناة' : 'خارج القناة'}</span>` : ''}</div>
     <div class="row2"><span class="pill">${esc(r.name)}</span><span class="pill">القوة ${dots(r.strength)} <span class="num">${r.strength}/8</span></span><span class="pill${tf !== TF ? ' tfo' : ''}"><span class="num">${tf}</span></span>${formed ? `<span class="pill">منذ ${HS.ago(formed)}</span>` : ''}</div>
     ${near ? `<div class="note" style="margin-top:10px">⛔ ${AR_REASON[r.reason] ? AR_REASON[r.reason](r) : esc(r.reason)}</div>` : `<div class="meter"><span style="width:${w.toFixed(1)}%"></span></div>`}
     <div class="foot"><span>E1 <b class="num">${fp(r.e1, r.sym)}</b> · SL <b class="num">${fp(r.sl, r.sym)}</b></span><span>${d == null ? '' : d > 0 ? `فوق الدخول بـ <b class="num">${d.toFixed(2)}%</b>` : '<b>داخل منطقة الدخول</b>'}</span></div></a>`;
@@ -72,7 +108,10 @@ function listSlow() {
   const scanning = S.phase === 'fetch' || S.phase === 'scan';
   $('#scanLine').innerHTML = scanning ? `جارٍ الفحص… <span class="num">${S.prog.done}/${S.prog.total}</span>` :
     S.lastScanAt ? `آخر فحص <span class="num">${fmtT(S.lastScanAt)}</span> · <span class="num">${S.coins.length}</span> عملة · الفحص القادم <span class="num">${S.nextScanAt ? fmtT(S.nextScanAt) : '—'}</span>` : 'جارٍ التحميل…';
-  let items = tab === 'q' ? q.slice() : near.slice();
+  const cust = all.filter(cfMatch);
+  $('#nc').textContent = tab === 'c' ? `(${cust.length})` : '';
+  $('#cfWrap').innerHTML = tab === 'c' ? cfPanel() : '';
+  let items = tab === 'q' ? q.slice() : tab === 'c' ? cust.slice() : near.slice();
   if (fAll && tab === 'q') for (const tf in OTH) if (tf !== TF) items.push(...OTH[tf].recs);
   if (fq) items = items.filter(r => base(r.sym).toUpperCase().startsWith(fq));
   if (fEntry) items = items.filter(r => { const k = HS.liveState(r).k; return k === 'in'; });
@@ -81,7 +120,7 @@ function listSlow() {
   $('#fNote').innerHTML = [fEntry ? '🎯 يظهر فقط ما وصل سعره للدخول 1 أو دخل الصفقة ولم يحقق هدفاً بعد' : '',
     fAll ? (tab === 'q' ? `🕐 كل الفريمات: ${TF} محسوب لحظياً على جهازك، والباقي من إشارات البوت (يتحدّث كل ساعة)${loading ? ' — جارٍ التحميل…' : ''}` : '🕐 "قريبة من التأهل" للفريم المختار فقط') : '',
     (fq || fEntry || fAll) ? `النتيجة: <b class="num">${items.length}</b>` : ''].filter(Boolean).join('<br>');
-  $('#list').innerHTML = items.length ? items.map(r => card(r, tab === 'n')).join('') :
+  $('#list').innerHTML = items.length ? items.map(r => card(r, tab === 'n', tab === 'c')).join('') : tab === 'c' && !scanning ? '<div class="card empty">لا يوجد نماذج بهذه الشروط الآن — جرّب توسيع الفلتر.</div>' :
     `<div class="card empty">${scanning || S.scans.size < S.coins.length ? 'جارٍ فحص السوق… تظهر الإشارات هنا فور تأهلها' : tab === 'q' ? `لا توجد إشارة مؤهلة الآن.<br><span class="dim">وُجد <span class="num">${all.length}</span> نموذج حي، ولم يجتز أيٌّ منها كل الشروط.</span>` : 'لا يوجد نماذج قريبة الآن.'}</div>`;
 }
 HS.views.signals = { mount: listMount, unmount: () => { root = null; }, slow: listSlow, onData: (t) => { if (t === 'scan' || t === 'scanDone') listSlow(); } };
