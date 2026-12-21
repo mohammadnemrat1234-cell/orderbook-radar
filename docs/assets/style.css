@@ -384,3 +384,5 @@ body.light .bt-set .chip input:checked+span{color:#1d4ed8}
 .sfilt{padding:12px}.sfilt input{width:100%;box-sizing:border-box;padding:11px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.04);color:inherit;font-size:15px}
 .sfrow{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}.chipb{flex:1;padding:9px 10px;border-radius:20px;border:1px solid rgba(245,185,66,.35);background:transparent;color:inherit;font:inherit;font-size:13.5px;cursor:pointer}
 .chipb.on{background:#f5b942;color:#111;border-color:#f5b942;font-weight:700}.pill.tfo{background:rgba(245,185,66,.18);color:#f5b942}
+#tgOut{position:fixed;left:10px;right:10px;bottom:74px;z-index:999;display:flex;align-items:center;gap:8px;padding:9px 10px;border-radius:14px;background:#1d2433;border:1px solid rgba(245,185,66,.45);box-shadow:0 6px 24px rgba(0,0,0,.45);font-size:13px;direction:rtl}
+#tgOut span{flex:1}#tgOut button{padding:8px 12px;border-radius:10px;border:0;background:#f5b942;color:#111;font:inherit;font-weight:700;cursor:pointer}#tgOut a{color:#8b93a7;text-decoration:none;padding:4px 6px}
