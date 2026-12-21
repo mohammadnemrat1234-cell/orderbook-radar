@@ -2617,15 +2617,17 @@ RRR_LIST = ('All Ratios', '1:1', '1.5:1', '2:1', '2.5:1', '3:1')
 TH_LIST = (0.382, 0.5, 0.618, 0.886, 1.0, 1.13)
 def site_payload(p):
     """Settings sent from the website through a t.me/<bot>?start=set... link. Returns (changes, [lines]) or (None, error)."""
-    d = {k: int(n) for k, n in re.findall(r'([a-z])(\d+)', p[3:])}
-    need = set('cmrlhtpduka') | {'x'}
-    if not need <= set(d): return None, 'رابط ناقص'
-    ch = {'channel_on': bool(d['c']), 'min_strength': min(8, d['m']), 'minimum_rrr': RRR_LIST[min(5, d['r'])],
-          'min_stop_loss': d['l'] / 10, 'max_stop_loss': d['h'] / 10,
-          'timeframes': [t for i, t in enumerate(ALLOWED_TFS) if d['t'] >> i & 1], 'patterns': [n for i, n in enumerate(NAMES) if d['p'] >> i & 1],
-          'prospective_threshold': TH_LIST[min(5, d['d'])], 'upgrade_alerts': bool(d['u']), 'catchup_hours': float(min(48, d['k'])),
-          'apex_near_pct': max(0.05, min(10, d['a'] / 100)), 'apex_stop_target': max(1, min(7, d['x']))}
-    if not ch['timeframes'] or not ch['patterns'] or ch['min_stop_loss'] >= ch['max_stop_loss'] or ch['max_stop_loss'] > 50:
+    d = {k: int(n) for k, n in re.findall(r'([a-z])(\d+)', p[3:])}       # only the fields the person changed on the website
+    if not d: return None, 'رابط ناقص'
+    v0 = admin_values()
+    conv = {'c': ('channel_on', lambda x: bool(x)), 'm': ('min_strength', lambda x: min(8, x)), 'r': ('minimum_rrr', lambda x: RRR_LIST[min(5, x)]),
+            'l': ('min_stop_loss', lambda x: x / 10), 'h': ('max_stop_loss', lambda x: x / 10),
+            't': ('timeframes', lambda x: [t for i, t in enumerate(ALLOWED_TFS) if x >> i & 1]), 'p': ('patterns', lambda x: [n for i, n in enumerate(NAMES) if x >> i & 1]),
+            'd': ('prospective_threshold', lambda x: TH_LIST[min(5, x)]), 'u': ('upgrade_alerts', lambda x: bool(x)), 'k': ('catchup_hours', lambda x: float(min(48, x))),
+            'a': ('apex_near_pct', lambda x: max(0.05, min(10, x / 100))), 'x': ('apex_stop_target', lambda x: max(1, min(7, x)))}
+    ch = {conv[k][0]: conv[k][1](n) for k, n in d.items() if k in conv}
+    lo, hi = ch.get('min_stop_loss', v0['min_stop_loss']), ch.get('max_stop_loss', v0['max_stop_loss'])
+    if ch.get('timeframes') == [] or ch.get('patterns') == [] or lo >= hi or hi > 50:
         return None, 'قيم غير صالحة'
     v = admin_values(); yn = lambda b: 'نعم' if b else 'لا'
     L = {'channel_on': ('إرسال الإشارات', lambda x: 'يعمل' if x else 'متوقف'), 'min_strength': ('أقل قوة', lambda x: f'{x}/8'),

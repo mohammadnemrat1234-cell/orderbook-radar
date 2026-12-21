@@ -112,10 +112,14 @@ function tgSave() {
   const msg = $('#tgmsg', root), { out, bad } = collect();
   if (bad.length) { msg.textContent = '⚠️ ' + bad.join(' — '); return; }
   const mask = (all, on) => all.reduce((a, x, i) => a | (on.includes(x) ? 1 << i : 0), 0);
-  const p = 'set' + 'c' + (out.channel_on ? 1 : 0) + 'm' + out.min_strength + 'r' + Math.max(0, RRR_L.indexOf(out.minimum_rrr)) +
-    'l' + Math.round(out.min_stop_loss * 10) + 'h' + Math.round(out.max_stop_loss * 10) + 't' + mask(TF_L, out.timeframes) + 'p' + mask(NAMES, out.patterns) +
-    'd' + Math.max(0, TH_L.indexOf(+out.prospective_threshold)) + 'u' + (out.upgrade_alerts ? 1 : 0) + 'k' + Math.round(out.catchup_hours) +
-    'a' + Math.round(out.apex_near_pct * 100) + 'x' + out.apex_stop_target;
+  const same = (x, y) => Array.isArray(x) ? [...x].sort().join() === [...(y || [])].sort().join() : String(x) === String(y);
+  const F = [['c', 'channel_on', o => o.channel_on ? 1 : 0], ['m', 'min_strength', o => o.min_strength], ['r', 'minimum_rrr', o => Math.max(0, RRR_L.indexOf(o.minimum_rrr))],
+    ['l', 'min_stop_loss', o => Math.round(o.min_stop_loss * 10)], ['h', 'max_stop_loss', o => Math.round(o.max_stop_loss * 10)],
+    ['t', 'timeframes', o => mask(TF_L, o.timeframes)], ['p', 'patterns', o => mask(NAMES, o.patterns)], ['d', 'prospective_threshold', o => Math.max(0, TH_L.indexOf(+o.prospective_threshold))],
+    ['u', 'upgrade_alerts', o => o.upgrade_alerts ? 1 : 0], ['k', 'catchup_hours', o => Math.round(o.catchup_hours)], ['a', 'apex_near_pct', o => Math.round(o.apex_near_pct * 100)], ['x', 'apex_stop_target', o => o.apex_stop_target]];
+  const old = Object.assign({}, HS.BOT, HS.SET, cur);
+  const p = 'set' + F.filter(([, k]) => !same(out[k], old[k])).map(([c, , fn]) => c + fn(out)).join('');   // send only what was changed
+  if (p === 'set') { msg.textContent = 'ℹ️ لم تغيّر أي إعداد بعد.'; return; }
   const money = ['trading_on', 'trade_usdt', 'max_open_trades', 'daily_max_loss_usdt'].some(k => String(out[k]) !== String(cur[k]));
   msg.innerHTML = '📲 جارٍ فتح تيليجرام… اضغط <b>Start / ابدأ</b> إن ظهر، وسيصلك تأكيد الحفظ.' + (money ? '<br>⚠️ تغييرات التداول الحقيقي لا تُحفظ من هنا (تحتاج مفتاح صاحب القناة).' : '');
   HS.applySettings(Object.assign({}, cur, out, { trading_on: cur.trading_on, trade_usdt: cur.trade_usdt, max_open_trades: cur.max_open_trades, daily_max_loss_usdt: cur.daily_max_loss_usdt }));
