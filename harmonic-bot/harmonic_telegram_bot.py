@@ -2640,10 +2640,18 @@ def site_payload(p):
         if k == 'patterns':
             if set(nv) != set(ov):
                 out[k] = nv
-                lines += [f'نموذج {n}: مفعّل ← موقوف' for n in NAMES if n in ov and n not in nv] + [f'نموذج {n}: موقوف ← مفعّل' for n in NAMES if n not in ov and n in nv]
+                lines += [f'نموذج {n}: كان مفعّل ← صار موقوف' for n in NAMES if n in ov and n not in nv] + [f'نموذج {n}: كان موقوف ← صار مفعّل' for n in NAMES if n not in ov and n in nv]
         elif (set(nv) != set(ov)) if k == 'timeframes' else (nv != ov):
-            out[k] = nv; lab, fm = L[k]; lines.append(f'{lab}: {fm(ov)} ← {fm(nv)}')
+            out[k] = nv; lab, fm = L[k]; lines.append(f'{lab}: كان {fm(ov)} ← صار {fm(nv)}')
     return out, lines
+
+def settings_notice(state, who, src, lines):
+    """Message in the channel after every settings change: who, from where, and each item before → after."""
+    txt = (f'⚙️ تم تعديل الإعدادات\n👤 بواسطة: {who}\n📍 من: {src}\n\n'
+           + '\n'.join(f'• {l}' for l in lines) + f'\n\n{time_line(int(time.time() * 1000))}')
+    try: tg_api('sendMessage', {'chat_id': state.get('admin_chat') or CHAT_ID, 'text': txt})
+    except Exception as e: log(f'settings notice: {e}')
+    return txt
 
 def apply_changes(state, ch, who):
     with LOCK:
@@ -2743,11 +2751,9 @@ def admin_loop(state):
                             apply_changes(state, ch, who)
                             stamp = f'({t3(int(time.time() * 1000)):%m-%d %H:%M})'
                             PANEL['hist'] = (PANEL['hist'] + [f'{who} (الموقع): {l} {stamp}' for l in lines])[-10:]; state['panel_hist'] = PANEL['hist']
-                            note = f'⚙️ تعديل الإعدادات من الموقع\n👤 بواسطة: {who}\n\n' + '\n'.join('• ' + l for l in lines) + f'\n\n{time_line(int(time.time() * 1000))}'
                             tg_api('sendMessage', {'chat_id': chat['id'], 'text': '✅ تم الحفظ وتطبيقه على القناة فوراً.\n\n' + '\n'.join('• ' + l for l in lines), 'reply_markup': PRIV_KB})
+                            note = settings_notice(state, who, 'صفحة الإعدادات بالموقع', lines)
                             try:
-                                tg_api('sendMessage', {'chat_id': state.get('admin_chat') or CHAT_ID, 'text': note, 'disable_notification': True,
-                                                       **({'reply_to_message_id': state['panel_msg']} if state.get('panel_msg') else {})})
                                 if state.get('panel_msg'):
                                     tg_api('editMessageText', {'chat_id': state['panel_chat'], 'message_id': state['panel_msg'], 'text': admin_text(), 'reply_markup': admin_kb()})
                             except Exception as e: log(f'site settings notice: {e}')
@@ -2789,7 +2795,8 @@ def admin_loop(state):
                         except Exception: pass
                     if lab:
                         log(f'ADMIN {who}: {lab[0]} {lab[1]} -> {lab[2]}')
-                        tg_private(f'✏️ {who} غيّر {lab[0]}: {lab[1]} ← {lab[2]}')
+                        note = settings_notice(state, who, 'بوت الإعدادات (الخاص)' if priv else 'لوحة الإعدادات بالقناة', [f'{lab[0]}: كان {lab[1]} ← صار {lab[2]}'])
+                        if not priv: tg_private(note)
             except Exception as e:
                 log(f'admin update error: {e!r}')
         if ups: save_state(state)
