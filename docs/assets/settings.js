@@ -66,15 +66,20 @@ function render() {
     ${row('حد الخسارة اليومي', 'بعده لا صفقات جديدة حتى اليوم التالي', num('daily_max_loss_usdt', c.daily_max_loss_usdt, 1, 0.5, 1000000, '$'))}
     <div class="note">مفاتيح باينانس لا تُكتب هنا أبداً — تبقى داخل البوت فقط.</div></div>
 
-  <div class="card"><div class="eyebrow">🔐 الحفظ (لصاحب القناة فقط)</div>
-    <div class="note">${t ? '✅ مفتاح GitHub محفوظ على هذا الجهاز.' : 'الحفظ يحتاج مفتاح GitHub مرة واحدة على هذا الجهاز (يبقى في متصفحك فقط). أي زائر آخر يستطيع رؤية الإعدادات لكن لا يستطيع تغييرها.'}</div>
+  <div class="card"><div class="eyebrow">💾 حفظ إعدادات القناة</div>
+    <div class="note">أي شخص يستطيع التعديل. عند الضغط على <b>حفظ</b> يفتح بوت تيليجرام ← اضغط <b>Start / ابدأ</b> إن ظهر ← يُطبَّق التعديل على القناة فوراً، ويُرسَل <b>إشعار بالتعديل</b> في القناة باسم من عدّل وما الذي تغيّر.</div>
+    <button id="tgsave" class="app primary" style="width:100%;justify-content:center;margin-top:12px">💾 حفظ الإعدادات</button>
+    <div id="tgmsg" class="note" style="margin-top:8px;text-align:center"></div></div>
+
+  <details class="card"><summary class="eyebrow" style="cursor:pointer">🔐 لصاحب القناة: حفظ إعدادات التداول الحقيقي بمفتاح GitHub</summary>
+    <div class="note">${t ? '✅ مفتاح GitHub محفوظ على هذا الجهاز.' : 'إعدادات التداول الحقيقي (المبلغ، عدد الصفقات، حد الخسارة) تحتاج مفتاح GitHub مرة واحدة على هذا الجهاز (يبقى في متصفحك فقط).'}</div>
     ${t ? '' : `<input id="tok" class="tok" type="password" placeholder="github_pat_..." autocomplete="off">
     <div class="note" style="margin-top:6px">طريقة إنشائه: <a class="lnk" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com/settings/personal-access-tokens/new</a> ← Repository access: <b>Only select repositories</b> ← <b>orderbook-radar</b> ← Permissions: <b>Contents = Read and write</b> ← Generate.</div>`}
-    <button id="save" class="app primary" style="width:100%;justify-content:center;margin-top:12px">💾 حفظ الإعدادات</button>
+    <button id="save" class="app" style="width:100%;justify-content:center;margin-top:12px">🔐 حفظ بالمفتاح</button>
     <div id="msg" class="note" style="margin-top:8px;text-align:center"></div>
-    ${t ? '<button id="forget" class="btn" style="margin-top:6px">نسيان المفتاح من هذا الجهاز</button>' : ''}</div>
-  <div class="foot">بعد الحفظ: البوت يطبّقها خلال 5 دقائق ويرسل لك تأكيداً على الخاص، والموقع خلال دقيقة تقريباً.</div></div>`;
+    ${t ? '<button id="forget" class="btn" style="margin-top:6px">نسيان المفتاح من هذا الجهاز</button>' : ''}</details></div>`;
   $('#save', root).onclick = save;
+  $('#tgsave', root).onclick = tgSave;
   const f = $('#forget', root); if (f) f.onclick = () => { tokenSet(''); render(); };
 }
 
@@ -99,6 +104,24 @@ function collect() {
   if (!out.patterns.length) bad.push('فعّل نموذجاً واحداً على الأقل');
   if (out.trade_usdt < 6) bad.push('المبلغ لكل إشارة 6$ على الأقل');
   return { out, bad };
+}
+
+const BOT_USER = 'Harmonic_strategy_bot';
+const RRR_L = ['All Ratios', '1:1', '1.5:1', '2:1', '2.5:1', '3:1'], TH_L = [0.382, 0.5, 0.618, 0.886, 1, 1.13], TF_L = TFS.map(x => x[0]);
+function tgSave() {
+  const msg = $('#tgmsg', root), { out, bad } = collect();
+  if (bad.length) { msg.textContent = '⚠️ ' + bad.join(' — '); return; }
+  const mask = (all, on) => all.reduce((a, x, i) => a | (on.includes(x) ? 1 << i : 0), 0);
+  const p = 'set' + 'c' + (out.channel_on ? 1 : 0) + 'm' + out.min_strength + 'r' + Math.max(0, RRR_L.indexOf(out.minimum_rrr)) +
+    'l' + Math.round(out.min_stop_loss * 10) + 'h' + Math.round(out.max_stop_loss * 10) + 't' + mask(TF_L, out.timeframes) + 'p' + mask(NAMES, out.patterns) +
+    'd' + Math.max(0, TH_L.indexOf(+out.prospective_threshold)) + 'u' + (out.upgrade_alerts ? 1 : 0) + 'k' + Math.round(out.catchup_hours) +
+    'a' + Math.round(out.apex_near_pct * 100) + 'x' + out.apex_stop_target;
+  const money = ['trading_on', 'trade_usdt', 'max_open_trades', 'daily_max_loss_usdt'].some(k => String(out[k]) !== String(cur[k]));
+  msg.innerHTML = '📲 جارٍ فتح تيليجرام… اضغط <b>Start / ابدأ</b> إن ظهر، وسيصلك تأكيد الحفظ.' + (money ? '<br>⚠️ تغييرات التداول الحقيقي لا تُحفظ من هنا (تحتاج مفتاح صاحب القناة).' : '');
+  HS.applySettings(Object.assign({}, cur, out, { trading_on: cur.trading_on, trade_usdt: cur.trade_usdt, max_open_trades: cur.max_open_trades, daily_max_loss_usdt: cur.daily_max_loss_usdt }));
+  const url = 'https://t.me/' + BOT_USER + '?start=' + p;
+  try { if (window.Telegram && Telegram.WebApp && Telegram.WebApp.openTelegramLink) { Telegram.WebApp.openTelegramLink(url); return; } } catch (e) {}
+  location.href = url;
 }
 
 async function save() {

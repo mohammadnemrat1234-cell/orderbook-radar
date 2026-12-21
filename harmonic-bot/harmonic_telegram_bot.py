@@ -19,6 +19,7 @@ import argparse
 import csv
 import json
 import math
+import re
 from dataclasses import dataclass, field, replace, asdict
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
@@ -2612,6 +2613,47 @@ def admin_apply(state, data, who):
         save_state(state)
     return lab
 
+RRR_LIST = ('All Ratios', '1:1', '1.5:1', '2:1', '2.5:1', '3:1')
+TH_LIST = (0.382, 0.5, 0.618, 0.886, 1.0, 1.13)
+def site_payload(p):
+    """Settings sent from the website through a t.me/<bot>?start=set... link. Returns (changes, [lines]) or (None, error)."""
+    d = {k: int(n) for k, n in re.findall(r'([a-z])(\d+)', p[3:])}
+    need = set('cmrlhtpduka') | {'x'}
+    if not need <= set(d): return None, 'رابط ناقص'
+    ch = {'channel_on': bool(d['c']), 'min_strength': min(8, d['m']), 'minimum_rrr': RRR_LIST[min(5, d['r'])],
+          'min_stop_loss': d['l'] / 10, 'max_stop_loss': d['h'] / 10,
+          'timeframes': [t for i, t in enumerate(ALLOWED_TFS) if d['t'] >> i & 1], 'patterns': [n for i, n in enumerate(NAMES) if d['p'] >> i & 1],
+          'prospective_threshold': TH_LIST[min(5, d['d'])], 'upgrade_alerts': bool(d['u']), 'catchup_hours': float(min(48, d['k'])),
+          'apex_near_pct': max(0.05, min(10, d['a'] / 100)), 'apex_stop_target': max(1, min(7, d['x']))}
+    if not ch['timeframes'] or not ch['patterns'] or ch['min_stop_loss'] >= ch['max_stop_loss'] or ch['max_stop_loss'] > 50:
+        return None, 'قيم غير صالحة'
+    v = admin_values(); yn = lambda b: 'نعم' if b else 'لا'
+    L = {'channel_on': ('إرسال الإشارات', lambda x: 'يعمل' if x else 'متوقف'), 'min_strength': ('أقل قوة', lambda x: f'{x}/8'),
+         'minimum_rrr': ('أقل عائد/مخاطرة', str), 'min_stop_loss': ('أقل ستوب', lambda x: f'{x:g}%'), 'max_stop_loss': ('أعلى ستوب', lambda x: f'{x:g}%'),
+         'timeframes': ('الفريمات', ' '.join), 'prospective_threshold': ('Threshold', lambda x: f'{x:g}'), 'upgrade_alerts': ('تنبيهات تغيّر القوة', yn),
+         'catchup_hours': ('الإشارات الفائتة', lambda x: f'{x:g} س'), 'apex_near_pct': ('مسافة APEX', lambda x: f'{x:g}%'), 'apex_stop_target': ('توقف APEX', lambda x: f'T{x}')}
+    out, lines = {}, []
+    for k, nv in ch.items():
+        ov = v[k]
+        if k == 'patterns':
+            if set(nv) != set(ov):
+                out[k] = nv
+                lines += [f'نموذج {n}: مفعّل ← موقوف' for n in NAMES if n in ov and n not in nv] + [f'نموذج {n}: موقوف ← مفعّل' for n in NAMES if n not in ov and n in nv]
+        elif (set(nv) != set(ov)) if k == 'timeframes' else (nv != ov):
+            out[k] = nv; lab, fm = L[k]; lines.append(f'{lab}: {fm(ov)} ← {fm(nv)}')
+    return out, lines
+
+def apply_changes(state, ch, who):
+    with LOCK:
+        OVERRIDES.update(ch); state['overrides'] = dict(OVERRIDES)
+    save_state(state)
+    refresh_remote_settings(force=True)
+    if gh_save_settings(ch, who):
+        with LOCK:
+            for k in ch: OVERRIDES.pop(k, None)
+            state['overrides'] = dict(OVERRIDES)
+        save_state(state)
+
 _chan_admins = {'at': 0, 'ids': set()}
 def channel_admin_ids():
     """User ids of the channel's admins (only they may press the settings buttons). Cached 10 minutes."""
@@ -2687,6 +2729,28 @@ def admin_loop(state):
                         post_panel(state, chat['id'])
                     elif chat['type'] == 'private' and (cmd in ('/settings', '/panel') or txt == '⚙️ الإعدادات'):
                         private_panel(chat['id'], (m.get('from') or {}).get('id'))
+                    elif cmd == '/start' and chat['type'] == 'private' and len(txt.split()) > 1 and txt.split()[1].startswith('set'):
+                        frm = m.get('from') or {}
+                        who = (frm.get('first_name', '') + ' ' + frm.get('last_name', '')).strip() or frm.get('username', '?')
+                        ch, lines = site_payload(txt.split()[1])
+                        if ch is None:
+                            tg_api('sendMessage', {'chat_id': chat['id'], 'text': f'❌ لم يتم الحفظ: {lines}', 'reply_markup': PRIV_KB})
+                        elif not ch:
+                            tg_api('sendMessage', {'chat_id': chat['id'], 'text': 'ℹ️ لا يوجد أي تغيير — الإعدادات كما هي.', 'reply_markup': PRIV_KB})
+                        else:
+                            apply_changes(state, ch, who)
+                            stamp = f'({t3(int(time.time() * 1000)):%m-%d %H:%M})'
+                            PANEL['hist'] = (PANEL['hist'] + [f'{who} (الموقع): {l} {stamp}' for l in lines])[-10:]; state['panel_hist'] = PANEL['hist']
+                            note = f'⚙️ تعديل الإعدادات من الموقع\n👤 بواسطة: {who}\n\n' + '\n'.join('• ' + l for l in lines) + f'\n\n{time_line(int(time.time() * 1000))}'
+                            tg_api('sendMessage', {'chat_id': chat['id'], 'text': '✅ تم الحفظ وتطبيقه على القناة فوراً.\n\n' + '\n'.join('• ' + l for l in lines), 'reply_markup': PRIV_KB})
+                            try:
+                                tg_api('sendMessage', {'chat_id': state.get('admin_chat') or CHAT_ID, 'text': note, 'disable_notification': True,
+                                                       **({'reply_to_message_id': state['panel_msg']} if state.get('panel_msg') else {})})
+                                if state.get('panel_msg'):
+                                    tg_api('editMessageText', {'chat_id': state['panel_chat'], 'message_id': state['panel_msg'], 'text': admin_text(), 'reply_markup': admin_kb()})
+                            except Exception as e: log(f'site settings notice: {e}')
+                            if str(chat['id']) != str(TRADE_CHAT_ID): tg_private(note)
+                            log(f'SITE SETTINGS {who}: ' + ' | '.join(lines))
                     elif cmd == '/start' and chat['type'] == 'private':
                         tg_api('sendMessage', {'chat_id': chat['id'], 'reply_markup': PRIV_KB,
                                                'text': '👋 أهلاً — هذا بوت قناة إشارات الهارمونيك.\n⚙️ الإعدادات: الزر تحت (للمشرفين)\n🌐 الموقع: زر Open أو الزر تحت'})
