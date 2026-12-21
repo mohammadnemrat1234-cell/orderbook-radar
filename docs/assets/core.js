@@ -621,7 +621,34 @@ HS.loadLab = async function () {
   } catch (e) { HS.log('warn', 'lab data unavailable: ' + e.message); S.labLoaded = true; }
   S.labLoading = false;
 };
-HS.runBacktest = (from, to) => { S.bt = { recs: new Map(), running: true, prog: null, done: null, from, to }; W.postMessage({ cmd: 'backtest', from, to }); };
+// ready-made backtest (computed hourly on GitHub for the last ~3 months, every setting) → result at once;
+// dates older than that, or a missing/stale file, fall back to replaying on the device
+const BTC = {};
+HS.runBacktest = async (from, to) => {
+  const bt = S.bt = { recs: new Map(), running: true, prog: { stage: 'load' }, done: null, from, to };
+  if (HS.onBt) HS.onBt();
+  try {
+    const tf = TF;
+    let j = BTC[tf];
+    if (!j || Date.now() - j.got > 30 * 6e4) {
+      const r = await fetch(`${PAPER_URL}bt_${tf}.json?h=${Math.floor(Date.now() / 6e5)}`, { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      j = BTC[tf] = Object.assign(await r.json(), { got: Date.now() });
+    }
+    if (S.bt !== bt) return;
+    if (j.from <= from && Date.now() - j.at < 3 * 36e5) {
+      for (const v of j.bt) {
+        const recs = v.recs.filter(x => x.t >= from && x.t <= to).map(x => Object.assign({ sym: v.sym, dir: 'Bullish', alert: true }, x));
+        if (recs.length) bt.recs.set(v.sym, { sym: v.sym, recs });
+      }
+      bt.running = false; bt.done = { from, to, fast: true, at: j.at };
+      if (HS.onBt) HS.onBt();
+      return;
+    }
+  } catch (e) { HS.log('warn', 'ready-made backtest unavailable: ' + e.message); }
+  if (S.bt !== bt) return;
+  bt.prog = null; W.postMessage({ cmd: 'backtest', from, to });
+};
 setInterval(() => { if (S.paperAt && Date.now() - S.paperAt > 70 * 6e4) loadPaper(); }, 10 * 6e4);   // pick up the next hourly update
 Object.assign(HS, { PAPER_START, NAMES_ALL: ['Gartley', 'Bat', 'Alt Bat', 'Butterfly', 'Shark', 'Crab', 'Deep Crab', 'Lightning Bolt'] });
 

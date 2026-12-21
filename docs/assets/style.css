@@ -378,3 +378,6 @@ body.light .bt-set .chip input:checked+span{color:#1d4ed8}
 .pc-mm{margin:8px 0 10px;padding:9px 11px;border-radius:10px;background:rgba(245,185,66,.07);border:1px solid rgba(245,185,66,.25);font-size:12.5px;line-height:1.75;color:#d6dceb}
 .pc-mm-t{font-weight:700;color:#f5b942;margin-bottom:3px}
 .pc-mm-k{font-weight:700;color:#e8ecf5}
+@keyframes btfl{0%{box-shadow:0 0 0 2px rgba(245,185,66,.9)}100%{box-shadow:0 0 0 2px rgba(245,185,66,0)}}
+.bt-out.bt-flash{animation:btfl 2.2s ease-out;border-radius:12px}
+.bt-out{scroll-margin-top:70px}

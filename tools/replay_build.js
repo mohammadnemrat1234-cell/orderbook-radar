@@ -7,6 +7,9 @@ const fs = require('fs'), path = require('path'), vm = require('vm');
 const ROOT = path.join(__dirname, '..'), A = path.join(ROOT, 'docs', 'assets');
 const OUT = path.join(ROOT, 'out'), RAW = path.join(ROOT, '.replay_raw');
 const PAPER_START = Date.parse('2026-12-01T00:00:00+03:00');      // Mohammad: paper trading starts 1/12/2026
+const BT_DAYS = +process.env.BT_DAYS || 92;                        // ready-made backtest: the last ~3 months, all settings
+const DAY0 = t => Math.floor((t + 3 * 36e5) / 864e5) * 864e5 - 3 * 36e5;   // start of the day, GMT+3
+const BT_FROM = DAY0(Date.now() - BT_DAYS * 864e5);
 const TFS = (process.env.TFS || '1h,30m,2h,4h').split(',');
 const API = 'https://data-api.binance.vision/api/v3';
 const TF_MS = { '5m': 3e5, '15m': 9e5, '30m': 18e5, '1h': 36e5, '2h': 72e5, '4h': 144e5 };
@@ -23,6 +26,7 @@ globalThis.fetch = (url, o) => String(url).startsWith('../data/deriv.json')     
 globalThis.importScripts = (...files) => { for (const f of files) vm.runInThisContext(fs.readFileSync(path.join(A, f.split('?')[0]), 'utf8'), { filename: f }); };
 const wsrc = fs.readFileSync(path.join(A, 'worker.js'), 'utf8') + `
 ;globalThis.__W = { store, ticks, replayCoin, runLearner, buildBtc,
+  names: () => H.NAMES.slice(),
   set(o) { TF = o.tf; STEP = TF_MS[TF]; CFG = o.cfg; COINS = o.coins.slice(); MAX_KEEP = 100000; } };`;
 vm.runInThisContext(wsrc, { filename: 'worker.js' });
 const W = globalThis.__W;
@@ -67,7 +71,7 @@ async function pool(items, n, fn) { let k = 0; await Promise.all(Array.from({ le
   for (const tf of TFS) {
     const t0 = Date.now(), step = TF_MS[tf];
     // warm-up: 800 candles before the start; the learner (1h only) studies ~2700 hours of history like the site does
-    const fromMs = tf === '1h' ? Math.min(PAPER_START - 800 * step, Date.now() - 2700 * step) : PAPER_START - 800 * step;
+    const fromMs = Math.min(tf === '1h' ? Math.min(PAPER_START - 800 * step, Date.now() - 2700 * step) : PAPER_START - 800 * step, BT_FROM - 800 * step);
     W.store.clear(); W.set({ tf, cfg: BOT, coins });
     await pool(coins, 6, async s => { try { W.store.set(s, await candles(s, tf, fromMs)); } catch (e) { console.log(s, tf, 'candles failed', e.message); } });
     W.buildBtc();
@@ -87,6 +91,20 @@ async function pool(items, n, fn) { let k = 0; await Promise.all(Array.from({ le
       if (c.length) lab.push({ sym: v.sym, recs: c });
       v.recs = v.recs.filter(r => r.alert).map(r => { delete r.key; return r; });
     }
+    // ready-made backtest for the website: every strength / RRR / stop 0–30% / pattern (the page filters by what the user picks),
+    // only the fields the backtest card reads — so "run backtest" shows the result at once instead of replaying on the phone
+    const tb = Date.now(), bt = [], RELAX = { min_strength: 0, minimum_rrr: 'All Ratios', min_stop_loss: 0, max_stop_loss: 30, visible: W.names() };
+    const BTK = ['t', 'name', 'strength', 'rrr', 'sl_pct', 'result', 'entered', 'both', 'gain', 'real_gain', 'e1', 'e2'];
+    for (const s of coins) {
+      const r = W.replayCoin(s, BT_FROM, RELAX); if (!r) continue;
+      const recs = r.recs.filter(x => x.alert && x.dir === 'Bullish' && x.t >= BT_FROM).map(x => {
+        const o = {}; for (const k of BTK) if (x[k] !== undefined && x[k] !== null) o[k] = x[k];
+        if (x.result !== 'open') { delete o.e1; delete o.e2; }            // live value is needed only for open trades
+        if (x.m2) o.m2 = { cls: x.m2.cls, usd: x.m2.usd };
+        return o;
+      });
+      if (recs.length) bt.push({ sym: s, recs });
+    }
     const at = Date.now(), round = (k, v) => typeof v === 'number' && !Number.isInteger(v) ? +v.toPrecision(7) : v;
     fs.writeFileSync(path.join(OUT, `lab_${tf}.json`), JSON.stringify({ tf, at, lab }, round));
     const out = { tf, at, start: PAPER_START, coins: replay.length, cfg: BOT, replay };
@@ -96,6 +114,8 @@ async function pool(items, n, fn) { let k = 0; await Promise.all(Array.from({ le
       if (L) fs.writeFileSync(path.join(OUT, 'learn.json'), JSON.stringify({ at: Date.now(), learn: L }));   // bot 3 on every timeframe page
     }
     fs.writeFileSync(path.join(OUT, `paper_${tf}.json`), JSON.stringify(out, round));
+    fs.writeFileSync(path.join(OUT, `bt_${tf}.json`), JSON.stringify({ tf, at, from: BT_FROM, bt }, round));
+    console.log(`${tf}: backtest ${BT_DAYS}d ${bt.reduce((a, v) => a + v.recs.length, 0)} signals, ${((at - tb) / 1000).toFixed(0)}s, ${(fs.statSync(path.join(OUT, `bt_${tf}.json`)).size / 1e6).toFixed(1)} MB`);
     console.log(`${tf}: ${replay.length} coins, ${all.length} records, ${((Date.now() - t0) / 1000).toFixed(0)}s, paper ${(fs.statSync(path.join(OUT, `paper_${tf}.json`)).size / 1e6).toFixed(1)} MB, lab ${(fs.statSync(path.join(OUT, `lab_${tf}.json`)).size / 1e6).toFixed(1)} MB`);
   }
 })().catch(e => { console.error(e); process.exit(1); });

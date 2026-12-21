@@ -101,15 +101,17 @@ function paperMount(el) {
   HS.onBt = btRender; btRender();
   paperSlow(true);
 }
+let btShown = null;
 function btRender() {
   const el = $('#btOut'); if (!el) return; const bt = S.bt;
   if (!bt || (!bt.running && !bt.done)) { el.innerHTML = ''; return; }
   if (bt.running) {
     const p = bt.prog;
-    el.innerHTML = `<div class="note">⏳ ${p ? (p.stage === 'fetch' ? `جلب الشموع القديمة… <span class="num">${p.done}/${p.total}</span>` : `تشغيل البوت على الفترة… <span class="num">${p.done}/${p.total}</span>`) : 'جارٍ البدء…'}</div>`;
+    el.innerHTML = `<div class="note">⏳ ${p && p.stage === 'load' ? 'جارٍ تحميل نتائج الباك تست الجاهزة…' : p ? (p.stage === 'fetch' ? `جلب الشموع القديمة… <span class="num">${p.done}/${p.total}</span>` : `تشغيل البوت على الفترة… <span class="num">${p.done}/${p.total}</span>`) : 'جارٍ البدء…'}</div>`;
     return;
   }
   if (bt.done.err) { el.innerHTML = `<div class="note">تعذّر الباك تست: ${esc(bt.done.err)}</div>`; return; }
+  const jump = bt.done !== btShown; btShown = bt.done;
   const val = (id, d) => { const e = $('#' + id); const v = e ? parseFloat(e.value) : NaN; return Number.isFinite(v) ? v : d; };
   const minS = val('btStr', 0), minRR = val('btRR', 0), sl1 = val('btSl1', 0), sl2 = val('btSl2', 100), cap = Math.max(1, val('btCap', 1000));
   const mode = ($('#btMode') || {}).value || 'fixed', amt = Math.max(1, val('btAmt', 100)), riskPct = Math.max(0.01, val('btRisk', 0.5));
@@ -140,6 +142,10 @@ function btRender() {
     ${kpi('البوت 2 — المحفظة أصبحت', wal(r2), `${$u(r2)} مغلق · مفتوح ${$u(u2)}`)}
     ${kpi('البوت 2 — بالشهر', $u(r2 / days * 30), `🟢${wn2} 🔴${ls2} ⚪${ev2}`)}</div>
     <div class="note">البوت 1 = إدارة محمد (الصفقة كاملة مع ستوب متحرك) · البوت 2 = إدارة صهيب (بيع 50% عند الهدف 1، 25% عند 3، 25% عند 5). رأس المال ثابت والأرباح غير مركّبة؛ لا يوجد حد لعدد الصفقات المفتوحة معاً. الباك تست للبوتين 1 و2 فقط.</div>`;
+  if (jump) {                                    // finished → take the user straight to the result cards
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el.classList.remove('bt-flash'); void el.offsetWidth; el.classList.add('bt-flash');
+  }
 }
 function tbl(head, rows) { return `<table class="tbl"><thead><tr>${head.map(h => `<th class="${h[1] || ''}">${h[0]}</th>`).join('')}</tr></thead><tbody>${rows.join('') || `<tr><td colspan="${head.length}" class="mut" style="padding:16px">—</td></tr>`}</tbody></table>`; }
 let lastPaper = 0;
