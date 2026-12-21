@@ -183,7 +183,7 @@ const WK = 7 * 864e5, JO = 3 * 36e5;
 function weekEnd(ms) { const d = new Date(ms + JO), dow = d.getUTCDay(), base = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - JO; return base + ((6 - dow + 7) % 7 || 7) * 864e5; } // next Saturday 00:00 Jordan
 function dayStart(ms) { const d = new Date(ms + JO); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - JO; }
 function manualWd(id) { try { return JSON.parse(localStorage.getItem('hs_wd_' + id) || '[]'); } catch (e) { return []; } }
-function isoCard(id, title, sub, list, since) {
+function isoCard(id, title, sub, list, since, mm) {
   const now = Date.now(), closed = list.filter(t => !t.open && t.x).sort((a, b) => a.x - b.x), open = list.filter(t => t.open);
   const ev = closed.map(t => ({ t: t.x, k: 'tr', v: t.usd })).concat(manualWd(id).map(w => ({ t: w.t, k: 'man', v: w.usd })));
   if (closed.length) for (let w = weekEnd(closed[0].x); w <= now; w += WK) ev.push({ t: w, k: 'wk' });
@@ -201,6 +201,7 @@ function isoCard(id, title, sub, list, since) {
   const avgSince = since ? realized / days(since) : null, avgFirst = first ? realized / days(first) : null;
   return `<div class="pcard" data-id="${id}">
     <div class="pc-t">💳 بطاقة الأرباح المعزولة — ${title}</div><div class="pc-s">${sub}</div>
+    ${mm ? `<div class="pc-mm"><div class="pc-mm-t">💼 الإدارة المالية</div>${mm.map(x => `<div>• ${x}</div>`).join('')}</div>` : ''}
     <div class="pc-big"><bdi dir="ltr">${realized < 0 ? '-' : ''}$${Math.abs(realized).toFixed(2)}</bdi></div><div class="pc-pct">${p(realized)} من رأس المال</div>
     <div class="pc-l">ربح اليوم (صفقات مغلقة): <b>${$u(today)}</b> (${p(today)}) | ⏳ مفتوح الآن: <b>${$u(unreal)}</b></div>
     ${since ? `<div class="pc-l">⏱️ شغّال منذ ${fmtD(since)} (${days(since).toFixed(1)} يوم) — متوسط الربح: <b>${$u(avgSince)}</b> في اليوم (${p(avgSince)})</div>` : ''}
@@ -216,10 +217,22 @@ function renderCards(B, w) {
   const el = $('#pcards'); if (!el) return;
   const b1 = B.closed.map(t => ({ a: t.entry_t || t.t, x: t.exit_t, usd: t.pnl })).concat(B.open.map(t => ({ a: t.entry_t || t.t, usd: t.pnl, open: true })));
   const b2 = B.al.filter(r => r.m2).map(r => ({ a: r.entry_t || r.t, x: r.m2.cls === 'open' ? null : r.m2.exit_t, usd: r.m2.usd, open: r.m2.cls === 'open' }));
-  let html = isoCard('b1', 'البوت 1 (إدارة محمد)', 'كل إشارة $100 (نصفها E1 ونصفها E2) · الصفقة كاملة مفتوحة مع ستوب متحرك', b1, P0()) +
-    isoCard('b2', 'البوت 2 (إدارة صهيب)', 'بيع 50% عند الهدف 1 · 25% عند الهدف 3 · 25% عند الهدف 5', b2, P0());
+  const MM12 = ['رأس مال ثابت <b>$1,000</b> — الأرباح لا تُضاف لحجم الصفقات (بدون تراكب)',
+    'كل إشارة <b>$100</b>: <b>$50</b> عند الدخول 1 و<b>$50</b> عند الدخول 2 (إشارة بدخول واحد = <b>$50</b> فقط)',
+    'بدون رافعة · عمولة <b>0.1%</b> دخول و<b>0.1%</b> خروج · بدون حد لعدد الصفقات المفتوحة',
+    'الستوب الأصلي بإغلاق شمعة تحته · أقصى خسارة للصفقة = نسبة الستوب من المبلغ المدخول (ستوب 1–4% ≈ <b>$1–$4</b>)'];
+  let html = isoCard('b1', 'البوت 1 (إدارة محمد)', 'كل إشارة $100 (نصفها E1 ونصفها E2) · الصفقة كاملة مفتوحة مع ستوب متحرك', b1, P0(),
+      MM12.concat(['الخروج: الصفقة كاملة تبقى مفتوحة، والستوب يتحرك مع الأهداف (الهدف 1 و2 ← الدخول 1، الهدف 3 ← الهدف 1 …) حتى يُضرب'])) +
+    isoCard('b2', 'البوت 2 (إدارة صهيب)', 'بيع 50% عند الهدف 1 · 25% عند الهدف 3 · 25% عند الهدف 5', b2, P0(),
+      MM12.concat(['الخروج: بيع <b>50%</b> عند الهدف 1، <b>25%</b> عند الهدف 3، <b>25%</b> عند الهدف 5 · الستوب المتحرك باللمس']));
   const L = S.learn;
-  if (L && L.ok && L.trades) html += isoCard('b3', 'البوت 3 (المتعلّم — على شموع الساعة)', 'مخاطرة 1% بالصفقة · 5 مقاعد · قرار المجلس', (L.ledger || L.trades).filter(t => t.t >= P0()).map(t => ({ a: t.t, x: t.open ? null : t.x, usd: t.usd, open: t.open })), P0());
+  if (L && L.ok && L.trades) html += isoCard('b3', 'البوت 3 (المتعلّم — على شموع الساعة)', 'مخاطرة 1% بالصفقة · 5 مقاعد · قرار المجلس', (L.ledger || L.trades).filter(t => t.t >= P0()).map(t => ({ a: t.t, x: t.open ? null : t.x, usd: t.usd, open: t.open })), P0(),
+    ['رأس مال ثابت <b>$1,000</b> — بدون تراكب',
+     'حجم الصفقة بالمخاطرة: يخسر <b>1%</b> (<b>$10</b>) إذا ضُرب الستوب، وحجم الصفقة يُحسب من مسافة الستوب',
+     'قاعدة لسا بيتعلمها (أقل من 30 صفقة): <b>0.25%</b> (<b>$2.5</b>) فقط · قاعدة مثبتة بقوة: حتى <b>2%</b> (<b>$20</b>)',
+     'إذا نزلت المحفظة أكثر من <b>5%</b> عن أعلى نقطة: المخاطرة تنقص للنص',
+     'أقصى <b>5</b> صفقات مفتوحة · مجموع المخاطرة المفتوحة ≤ <b>5%</b> ($50) · الصفقة الواحدة ≤ <b>30%</b> من رأس المال ($300)',
+     'عمولة <b>0.1%</b> + انزلاق <b>0.05%</b> لكل جهة · بدون رافعة']);
   el.innerHTML = html;
   el.querySelectorAll('[data-wd]').forEach(b => b.onclick = () => {
     const v = +b.dataset.v; if (!(v > 0)) return;
