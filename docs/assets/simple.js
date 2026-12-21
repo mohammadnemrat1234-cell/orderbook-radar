@@ -9,7 +9,24 @@ const dots = n => `<span class="sdots" style="margin:0">${'<i class="on"></i>'.r
 const badgeOf = st => st.k === 'in' || st.k === 'tp' ? 'b-g' : st.k === 'apex' ? 'b-a' : 'b-p';
 
 /* ================= signals list ================= */
-let root = null, tab = 'q';
+let root = null, tab = 'q', fq = '', fEntry = false, fAll = false;
+// other timeframes: the bot's own signals from the hourly GitHub build (still waiting or open), with live prices
+const OTH = {}, PAPER = 'https://raw.githubusercontent.com/mohammadnemrat1234-cell/orderbook-radar/data/';
+async function loadOther() {
+  for (const tf of ['30m', '1h', '2h', '4h']) {
+    if (tf === TF || (OTH[tf] && Date.now() - OTH[tf].got < 15 * 6e4)) continue;
+    OTH[tf] = { got: Date.now(), recs: [], loading: true };
+    try {
+      const r = await fetch(`${PAPER}paper_${tf}.json?h=${Math.floor(Date.now() / 6e5)}`, { cache: 'no-store' });
+      const j = await r.json(), out = [];
+      for (const v of j.replay) for (const x of v.recs) if (x.alert && (x.result === 'waiting' || x.result === 'open'))
+        out.push(Object.assign({}, x, { _tf: tf, qualified: true, formed_time: x.t,
+          category: x.result === 'open' ? (x.best_tp > 0 ? 'Active (Targets Hit)' : 'Active (Entry Valid)') : '' }));
+      OTH[tf] = { got: Date.now(), recs: out, at: j.at };
+    } catch (e) { OTH[tf] = { got: Date.now(), recs: [], err: true }; }
+    listSlow();
+  }
+}
 function listMount(el) {
   root = el;
   HS.want(['btcusdt@miniTicker']);
@@ -17,6 +34,11 @@ function listMount(el) {
     <div class="card"><h1>الإشارات الحية</h1>
       <div class="lead">نماذج هارمونيك مؤهلة الآن على العملات المباحة فقط — بنفس شروط بوت القناة تماماً (${HS.rulesAr()})، ومحسوبة لحظياً داخل جهازك من بيانات Binance.</div>
       <div class="eyebrow" style="margin:12px 0 0"><span class="dot"></span><span id="scanLine">جارٍ الفحص…</span></div></div>
+    <div class="card sfilt">
+      <input id="sq" type="search" placeholder="🔍 ابحث عن عملة… (مثال: SOL)" autocomplete="off">
+      <div class="sfrow"><button class="chipb" id="fEntry">🎯 واصلة للدخول الآن</button>
+        <button class="chipb" id="fAll">🕐 كل الفريمات</button></div>
+      <div class="note" id="fNote" style="margin-top:6px"></div></div>
     <div class="segs"><button data-t="q" class="on">مؤهلة الآن <span id="nq" class="num"></span></button><button data-t="n">قريبة من التأهل <span id="nn" class="num"></span></button></div>
     <div id="list"></div>
     <div class="card"><div class="eyebrow">كيف تعمل الإشارات</div>
@@ -24,16 +46,21 @@ function listMount(el) {
     <a class="app primary" href="${CHANNEL}" target="_blank" rel="noopener" style="margin-bottom:10px">انضم إلى القناة</a>
     <div class="halal">☪️ العملات من القائمة المباحة فقط ✅</div>
     <div class="foot">تنبيهات آلية من مؤشر Suhaib Harmonic Strategy — ليست توصية مالية.</div></div>`;
+  const sync = () => { $('#fEntry').classList.toggle('on', fEntry); $('#fAll').classList.toggle('on', fAll); $('#sq').value = fq; };
+  $('#sq').oninput = e => { fq = e.target.value.trim().toUpperCase().replace(/USDT$|\/.*$/g, ''); listSlow(); };
+  $('#fEntry').onclick = () => { fEntry = !fEntry; sync(); listSlow(); };
+  $('#fAll').onclick = () => { fAll = !fAll; sync(); if (fAll) loadOther(); listSlow(); };
+  sync(); if (fAll) loadOther();
   for (const b of el.querySelectorAll('.segs button')) b.onclick = () => { tab = b.dataset.t; for (const x of el.querySelectorAll('.segs button')) x.classList.toggle('on', x === b); listSlow(); };
   listSlow();
 }
 function card(r, near) {
   const st = HS.liveState(r), d = HS.dist(r), p = S.px[r.sym];
   const t1 = r.targets[0], w = p == null ? 0 : Math.max(0, Math.min(100, (t1 - p) / (t1 - r.e1) * 100));
-  const formed = r.formed_time ? +r.formed_time + TF_MS[TF] : null;
-  return `<a class="scard" href="#/signal/${r.sym}/${r.e1}">
+  const tf = r._tf || TF, formed = r.formed_time ? +r.formed_time + TF_MS[tf] : null;
+  return `<a class="scard" href="${tf === TF ? '' : `?tf=${tf}`}#/signal/${r.sym}/${r.e1}">
     <div class="top"><div class="pair">${base(r.sym)}<span>/USDT</span></div><span class="badge ${near ? 'b-p' : badgeOf(st)}">${near ? 'غير مؤهلة' : st.ar}</span></div>
-    <div class="row2"><span class="pill">${esc(r.name)}</span><span class="pill">القوة ${dots(r.strength)} <span class="num">${r.strength}/8</span></span><span class="pill"><span class="num">${TF}</span></span>${formed ? `<span class="pill">منذ ${HS.ago(formed)}</span>` : ''}</div>
+    <div class="row2"><span class="pill">${esc(r.name)}</span><span class="pill">القوة ${dots(r.strength)} <span class="num">${r.strength}/8</span></span><span class="pill${tf !== TF ? ' tfo' : ''}"><span class="num">${tf}</span></span>${formed ? `<span class="pill">منذ ${HS.ago(formed)}</span>` : ''}</div>
     ${near ? `<div class="note" style="margin-top:10px">⛔ ${AR_REASON[r.reason] ? AR_REASON[r.reason](r) : esc(r.reason)}</div>` : `<div class="meter"><span style="width:${w.toFixed(1)}%"></span></div>`}
     <div class="foot"><span>E1 <b class="num">${fp(r.e1, r.sym)}</b> · SL <b class="num">${fp(r.sl, r.sym)}</b></span><span>${d == null ? '' : d > 0 ? `فوق الدخول بـ <b class="num">${d.toFixed(2)}%</b>` : '<b>داخل منطقة الدخول</b>'}</span></div></a>`;
 }
@@ -45,7 +72,15 @@ function listSlow() {
   const scanning = S.phase === 'fetch' || S.phase === 'scan';
   $('#scanLine').innerHTML = scanning ? `جارٍ الفحص… <span class="num">${S.prog.done}/${S.prog.total}</span>` :
     S.lastScanAt ? `آخر فحص <span class="num">${fmtT(S.lastScanAt)}</span> · <span class="num">${S.coins.length}</span> عملة · الفحص القادم <span class="num">${S.nextScanAt ? fmtT(S.nextScanAt) : '—'}</span>` : 'جارٍ التحميل…';
-  const items = tab === 'q' ? q : near;
+  let items = tab === 'q' ? q.slice() : near.slice();
+  if (fAll && tab === 'q') for (const tf in OTH) if (tf !== TF) items.push(...OTH[tf].recs);
+  if (fq) items = items.filter(r => base(r.sym).toUpperCase().startsWith(fq));
+  if (fEntry) items = items.filter(r => { const k = HS.liveState(r).k; return k === 'in'; });
+  items.sort((a, b) => (HS.dist(a) ?? 99) - (HS.dist(b) ?? 99));
+  const loading = fAll && Object.values(OTH).some(o => o.loading);
+  $('#fNote').innerHTML = [fEntry ? '🎯 يظهر فقط ما وصل سعره للدخول 1 أو دخل الصفقة ولم يحقق هدفاً بعد' : '',
+    fAll ? (tab === 'q' ? `🕐 كل الفريمات: ${TF} محسوب لحظياً على جهازك، والباقي من إشارات البوت (يتحدّث كل ساعة)${loading ? ' — جارٍ التحميل…' : ''}` : '🕐 "قريبة من التأهل" للفريم المختار فقط') : '',
+    (fq || fEntry || fAll) ? `النتيجة: <b class="num">${items.length}</b>` : ''].filter(Boolean).join('<br>');
   $('#list').innerHTML = items.length ? items.map(r => card(r, tab === 'n')).join('') :
     `<div class="card empty">${scanning || S.scans.size < S.coins.length ? 'جارٍ فحص السوق… تظهر الإشارات هنا فور تأهلها' : tab === 'q' ? `لا توجد إشارة مؤهلة الآن.<br><span class="dim">وُجد <span class="num">${all.length}</span> نموذج حي، ولم يجتز أيٌّ منها كل الشروط.</span>` : 'لا يوجد نماذج قريبة الآن.'}</div>`;
 }

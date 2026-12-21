@@ -381,3 +381,6 @@ body.light .bt-set .chip input:checked+span{color:#1d4ed8}
 @keyframes btfl{0%{box-shadow:0 0 0 2px rgba(245,185,66,.9)}100%{box-shadow:0 0 0 2px rgba(245,185,66,0)}}
 .bt-out.bt-flash{animation:btfl 2.2s ease-out;border-radius:12px}
 .bt-out{scroll-margin-top:70px}
+.sfilt{padding:12px}.sfilt input{width:100%;box-sizing:border-box;padding:11px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.04);color:inherit;font-size:15px}
+.sfrow{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}.chipb{flex:1;padding:9px 10px;border-radius:20px;border:1px solid rgba(245,185,66,.35);background:transparent;color:inherit;font:inherit;font-size:13.5px;cursor:pointer}
+.chipb.on{background:#f5b942;color:#111;border-color:#f5b942;font-weight:700}.pill.tfo{background:rgba(245,185,66,.18);color:#f5b942}
