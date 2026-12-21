@@ -1782,15 +1782,18 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS, cyc=None):
         if items != tr.get('items'):
             prev_items = tr.get('items'); old = sum(prev_items or []); new = sum(items)
             with LOCK: tr['items'] = items; tr['strength'] = new
-            # Mohammad: never edit a sent message — every change is a NEW reply under the details message
+            # Suhaib (21/12): a reply with the change, AND the details message it replies to is edited to the new strength
             if STRENGTH_ALERTS and prev_items is not None:
-                if new > old: head = f'⬆️ Pattern Strength Increased: {old}/8 → {new}/8'
-                elif new < old: head = f'⬇️ Pattern Strength Decreased: {old}/8 → {new}/8'
-                else: head = f'🔄 Pattern Strength Updated: {new}/8'
+                if new > old: head = ['⬆️ Pattern Strength Increased:', f'👉 {old}/8 → {new}/8']
+                elif new < old: head = ['⬇️ Pattern Strength Decreased:', f'👉 {old}/8 → {new}/8']
+                else: head = ['🔄 Pattern Strength Updated:', f'👉 {new}/8']
                 chg = [f'{"✅" if b else "❌"} {n}' for a, b, n in zip(prev_items, items, STRENGTH_NAMES) if a != b]
                 ev_ms = int(cs[last].timestamp) + TF_MS[tf]
-                tg_send('\n'.join([head, f'#{sym[:-4]}/USDT | {tf} | {pname(tr["name"])} Pattern', ''] + chg + ['', time_line(ev_ms)]),
+                tg_send('\n'.join(head + [f'#{sym[:-4]}/USDT | {tf} | {pname(tr["name"])} Pattern', ''] + chg + ['', time_line(ev_ms)]),
                         reply_to=tr['det_msg'], dedupe=False)
+            if prev_items is not None:
+                try: tg_edit(tr['det_msg'], details_text(tr), buttons_for(tr))
+                except Exception as e: log(f'details edit {sym}: {e}')
             log(f'STRENGTH {sym} {tf} {tr["name"]}: {old} -> {new} ({"".join("1" if x else "0" for x in items)})')
             save_state(state)
         if p.strength_window_ended: tr['frozen'] = True     # V50: final strength after TP1 / stop
