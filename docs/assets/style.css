@@ -388,3 +388,7 @@ body.light .bt-set .chip input:checked+span{color:#1d4ed8}
 #tgOut span{flex:1}#tgOut button{padding:8px 12px;border-radius:10px;border:0;background:#f5b942;color:#111;font:inherit;font-weight:700;cursor:pointer}#tgOut a{color:#8b93a7;text-decoration:none;padding:4px 6px}
 .chipb.sm{flex:0 0 auto;padding:6px 11px;font-size:12.5px}.cfl{font-size:12.5px;margin:10px 0 0;color:#aab2c5}.segs button{font-size:13px}
 .grph{font-weight:700;font-size:14px;margin:14px 4px 6px;color:#f5b942}
+/* phones ≤400px: header fits the screen, page never moves sideways, numbers keep their width while prices tick */
+html,body{overflow-x:clip;max-width:100%}
+.tape .it,.num,.tape{font-variant-numeric:tabular-nums}
+@media (max-width:400px){.topbar{gap:5px;padding:8px 8px}.brand small{display:none}.brand{font-size:13px}.join{padding:8px 9px}.tfsel{padding:5px 2px}#langBtn,.iconbtn{padding-inline:8px}}
