@@ -57,11 +57,13 @@ function walk(node) {
   const w = document.createTreeWalker(node, NodeFilter.SHOW_TEXT, { acceptNode: n => (n.parentNode && SKIP.has(n.parentNode.nodeName)) ? 2 : 1 });
   let n; while ((n = w.nextNode())) { const o = tr(n.nodeValue); if (o != null && o !== n.nodeValue) n.nodeValue = o; }
 }
-let queued = new Set(), raf = 0;
+// translate right away (before the browser paints): waiting for the next frame showed the English text for one frame,
+// so every live refresh made the page jump up and down (the "shaking" on phones)
 const obs = new MutationObserver(ms => {
   if (lang !== 'ar') return;
-  for (const m of ms) { if (m.type === 'characterData') queued.add(m.target); else m.addedNodes.forEach(x => queued.add(x)); }
-  if (!raf) raf = requestAnimationFrame(() => { raf = 0; const q = queued; queued = new Set(); q.forEach(walk); });
+  const q = new Set();
+  for (const m of ms) { if (m.type === 'characterData') q.add(m.target); else m.addedNodes.forEach(x => q.add(x)); }
+  q.forEach(walk);
 });
 function apply() {
   document.documentElement.dataset.ui = lang;
