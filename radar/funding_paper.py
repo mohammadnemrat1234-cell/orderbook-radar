@@ -7,7 +7,7 @@
 import asyncio, math, time, datetime as dt
 
 UNIVERSE = ['ADA', 'ALGO', 'APT', 'AR', 'ARB', 'ATOM', 'AVAX', 'BCH', 'BIO', 'BTC', 'CHZ', 'DASH', 'DOGE', 'DOT', 'EIGEN',
-            'ETC', 'ETH', 'FET', 'FIL', 'HBAR', 'ICP', 'KITE', 'LINK', 'LTC', 'NEAR', 'OP', 'ORDI', 'POL', 'RENDER', 'SEI',
+            'ETC', 'ETH', 'FET', 'FIL', 'HBAR', 'ICP', 'KITE', 'LINK', 'LTC', 'NEAR', 'OP', 'POL', 'RENDER', 'SEI',
             'SOL', 'SUI', 'TAO', 'TIA', 'TON', 'TRX', 'VIRTUAL', 'WLD', 'XLM', 'XPL', 'XRP', 'ZAMA', 'ZEC', 'ZEN', 'ZK', 'ZRO']
 FAPI_HOSTS = ['https://fapi.binance.com', 'https://fapi1.binance.com', 'https://fapi2.binance.com', 'https://fapi3.binance.com']
 SLOTS = 3; FEE = 0.001; Q = 0.02; LOOKBACK = 90; MIN_DAYS = 60; SMA = 50; TP = 0.20
