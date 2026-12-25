@@ -18,7 +18,8 @@
     "Butterfly",
     "Shark",
     "Crab",
-    "Deep Crab"
+    "Deep Crab",
+    "Lightning Bolt"
   ],
   "upgrade_alerts": true,
   "apex_near_pct": 0.6,
@@ -28,7 +29,7 @@
   "trade_usdt": 50,
   "max_open_trades": 3,
   "daily_max_loss_usdt": 15,
-  "updated": "2026-12-21T01:57:00+03:00",
+  "updated": "2026-12-25T08:02:00+03:00",
   "freechart_hide": [
     "XPL"
   ]
