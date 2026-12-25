@@ -1,5 +1,5 @@
 /* Paper trading + learning lab.
- * Both run on the bot's exact past decisions: the V50 engine is replayed hour by hour on real Binance
+ * Both run on the bot's exact past decisions: the V55 engine is replayed hour by hour on real Binance
  * candles (verified identical to a true sliding-window scan), and each signal's outcome is read from the
  * indicator's own trade lifecycle. History accumulates on this device (IndexedDB) visit after visit. */
 (function () {

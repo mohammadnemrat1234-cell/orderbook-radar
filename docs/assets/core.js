@@ -220,7 +220,7 @@ function onWorker(m) {
     case 'phase':
       S.phase = m.phase;
       if (m.phase === 'fetch') { S.cycle++; S.cycleStart = Date.now(); HS.log('sys', `cycle #${S.cycle} · ${m.reason} · syncing candles`); }
-      if (m.phase === 'scan') { resetPipe(); HS.log('scan', `V50 engine · scanning ${S.coins.length} coins · filters: ${rulesEn()}`); }
+      if (m.phase === 'scan') { resetPipe(); HS.log('scan', `V55 engine · scanning ${S.coins.length} coins · filters: ${rulesEn()}`); }
       if (m.phase === 'replay') HS.log('sys', 'replaying the bot hour by hour for paper trading & learning lab');
       break;
     case 'progress': S.prog = m; break;
@@ -656,9 +656,9 @@ Object.assign(HS, { PAPER_START, NAMES_ALL: ['Gartley', 'Bat', 'Alt Bat', 'Butte
 HS.boot = async function () {
   if (Q.get('go')) { $('#tape').classList.add('hide'); goMode(); return; }
   const sp = Q.get('s'); if (sp) { S.focus = sp.toUpperCase(); S.userFocus = true; }
-  // the scanner (V50 engine) runs in a worker so the page stays smooth
+  // the scanner (V55 engine) runs in a worker so the page stays smooth
   await loadSettings();
-  W = new Worker('assets/worker.js?v=32');
+  W = new Worker('assets/worker.js?v=33');
   W.onmessage = e => onWorker(e.data);
   W.onerror = e => HS.log('err', 'worker error: ' + (e.message || e));
   window.addEventListener('hashchange', route);

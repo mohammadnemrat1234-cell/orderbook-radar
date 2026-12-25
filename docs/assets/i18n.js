@@ -8,7 +8,7 @@ try { lang = localStorage.getItem(KEY) || ((navigator.language || '').toLowerCas
 
 const D = {
   // header / status
-  'STRATEGY · V50 · LIVE': 'الاستراتيجية · V50 · مباشر', 'CONNECTING': 'جارٍ الاتصال', 'LIVE': 'مباشر', 'SYNC': 'مزامنة',
+  'STRATEGY · V55 · LIVE': 'الاستراتيجية · V55 · مباشر', 'CONNECTING': 'جارٍ الاتصال', 'LIVE': 'مباشر', 'SYNC': 'مزامنة',
   // terminal
   'SCANNED': 'تم فحصها', 'PATTERNS': 'النماذج', 'QUALIFIED': 'المؤهلة', 'APEX ZONE': 'منطقة APEX', 'BTC 24H': 'بيتكوين 24 س',
   'BREADTH': 'اتساع السوق', 'STREAM': 'البث', 'LATENCY': 'زمن الاستجابة', 'SCAN': 'فحص', 'STRENGTH': 'القوة', 'STOP': 'الستوب',

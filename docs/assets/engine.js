@@ -1,6 +1,6 @@
 /*!
- * Suhaib Harmonic Strategy Indicator — V47 engine (JavaScript port).
- * Line-by-line port of the Python V47 engine used by the Telegram bot, so the website
+ * Suhaib Harmonic Strategy Indicator — V55 engine (JavaScript port).
+ * Line-by-line port of the Python V55 engine used by the Telegram bot, so the website
  * computes exactly the same patterns from the same Binance candles.
  * No randomness, no network access here: candles in -> patterns out.
  */
@@ -17,6 +17,8 @@ const E2_R = [1., 1., 1.272, 1.414, 1., 1.902, 1.902];
 const BOLT_FIB = [.382, .5, .618, .707, .786, .886, 1., 1.13, 1.272, 1.414, 1.618, 2., 2.24, 2.618, 3.14, 3.618];
 const NORMAL_TP = [.236, .382, .5, .618, .786, 1., 1.272];
 const GARTLEY_TP = [.382, .5, .618, .786, 1., 1.272, 1.618];
+const EXTENDED_TP = [.382, .618, .886, 1.272, 1.618, 2., 2.618];
+const INVALIDATION_MODES = ['Off', '1-Target Rebound', '2-Target Rebound', '3-Target Rebound', '4-Target Rebound'];
 const EPS = Number.EPSILON;                  // == math.ulp(1.0)
 const STATUSES = ['Prospective', 'Active (Entry Valid)', 'Active (Targets Hit)', 'Closed'];
 
@@ -81,7 +83,12 @@ function Settings(o) {
     min_stop_loss: 1., max_stop_loss: 4., stop_loss_method: 'Below OBs', stop_loss_type: 'Candle Close',
     trailing_type: '2-Target Trailing', entry1_as_target: true, min_strength: 0,
     prospective_threshold: 1., statuses: ['Prospective', 'Active (Entry Valid)'], high_precision_only: false,
+    // V55
+    alternative_x_mode: 'Show Main', lightning_bolt_overlap: 'Hide Shared BC', targets_type: 'Default',
+    crab_threshold: '1.272 XA', prospective_invalidation: '2-Target Rebound',
   }, o || {});
+  s.crab_follow_bc = s.crab_threshold === 'Same as PDT';
+  s.rebound_distance = Math.max(0, INVALIDATION_MODES.indexOf(s.prospective_invalidation));
   if (s.min_stop_loss > s.max_stop_loss) { const t = s.min_stop_loss; s.min_stop_loss = s.max_stop_loss; s.max_stop_loss = t; }
   s.price = makePrice(s.tick_size);
   return s;
@@ -97,11 +104,12 @@ class Pattern {
     tlb_required_peak_price: null, tlb_before_entry: false, tlb_close: null, tlb_window_ended: false, breakout_line: null,
     best_tp: 0, single: false, support: null, primary1: null, primary2: null, early1: null, early2: null, early_sl: null,
     fixed_d: null, time_end: null, chosen: 0, second: false, recovery: false, closed_bar: null, final_status: '',
-    formed_bar: null, bearish: false, prz_freeze_bar: null }, f); }
+    formed_bar: null, bearish: false, prz_freeze_bar: null,
+    local_rsi: false, rebound_floor: 7, early_rebound_floor: 7, early_targets: null }, f); }
   clone(changes) { const c = Object.create(Pattern.prototype); Object.assign(c, this, changes || {}); return c; }
   get name() { return NAMES[this.kind]; }
   get strength_items() {
-    return [['RSI', !!(this.xd || this.bd || this.xb)], ['MACD', !!this.mac], ['OB', this.support != null], ['FVG', this.fvg_zone != null],
+    return [['RSI', !!(this.xd || this.bd || this.xb || this.local_rsi)], ['MACD', !!this.mac], ['OB', this.support != null], ['FVG', this.fvg_zone != null],
       ['FIB', !!this.fib_accurate], ['TL', !!this.trend], ['TLB', !!this.tlb], ['REV', !!this.reversal]];
   }
   get score() { return this.strength_items.reduce((n, v) => n + (v[1] ? 1 : 0), 0); }
@@ -125,7 +133,7 @@ class Pattern {
     return this.second ? 'Reached (Entry 2)' : 'Reached (Entry 1)';
   }
   trail(cfg) {
-    const lag = cfg && cfg.trailing_type === '1-Target Trailing' ? 1 : 2;
+    const lag = cfg ? parseInt(cfg.trailing_type[0], 10) : 2;
     if (this.best_tp > lag) return this.targets[this.best_tp - lag - 1];
     if (this.best_tp >= 1) return this.e1;
     return this.recovery ? this.e2 : null;
@@ -178,7 +186,7 @@ function display_zones(p, cfg) {
 function display_pattern(p, cfg) {
   const [main, alt] = display_zones(p, cfg);
   if (p.kind === 7 && p.chosen === 0 && !main && alt)
-    return p.clone({ chosen: 2, e1: p.early1, e2: p.early2, sl: p.early_sl, targets: [p.primary1].concat(p.targets.slice(0, 6)),
+    return p.clone({ chosen: 2, e1: p.early1, e2: p.early2, sl: p.early_sl, targets: p.early_targets,
       trend_line: p.early_trend_line, trend: p.early_trend, fvg_zone: p.early_fvg_zone });
   return p;
 }
@@ -254,15 +262,16 @@ function stop_price(e1, e2, support_low, cfg, kind, origin, span, r2, atr) {
   const down = v => t ? Math.floor(v / t + EPS * 8 * Math.max(1, Math.abs(v / t))) * t : v;
   const up = v => t ? Math.ceil(v / t - EPS * 8 * Math.max(1, Math.abs(v / t))) * t : v;
   if (cfg.stop_loss_method === 'Adaptive ATR') return atr != null && atr > 0 ? down(e2 - .5 * atr) : NaN;
-  if (kind === 5 || kind === 6) return cfg.price(origin - 2 * span);
-  if (cfg.stop_loss_method === 'E2 as SL') return e2;
-  if (cfg.stop_loss_method === 'Fibonacci') {
+  const crab = kind === 5 || kind === 6;
+  if (!crab && cfg.stop_loss_method === 'E2 as SL') return e2;
+  if (!crab && cfg.stop_loss_method === 'Fibonacci') {
     const ratio = BOLT_FIB.find(v => v > r2 + 1e-10);
     return ratio != null && origin != null && span != null ? origin - ratio * span : NaN;
   }
   const w = e1 - e2, pct = pyRound10(100 * w / Math.abs(e2)), floor = e2 - .01 * Math.abs(e2);
   let base = pct <= 1 ? cfg.price(e2 - w) : cfg.price(Math.min(e2 - w * (pct <= 4 ? .5 : pct < 10 ? .4 : .333), floor));
   if (pct > 1 && base > floor) base = down(floor);
+  if (crab) base = cfg.price(origin - 2 * span);
   if (cfg.stop_loss_method !== 'Below OBs' || support_low == null || support_low >= base || origin == null) return base;
   let ratio = null;
   if (kind === 7) {
@@ -271,6 +280,7 @@ function stop_price(e1, e2, support_low, cfg, kind, origin, span, r2, atr) {
   } else if (kind === 1 || ((kind === 0 || kind === 4) && r2 === 1)) ratio = 1.13;
   else if (kind === 2 || ((kind === 0 || kind === 4) && r2 === 1.272)) ratio = 1.414;
   else if (kind === 3) ratio = 1.618;
+  else if (crab) ratio = 2.24;
   if (ratio == null) return base;
   const cap = origin - ratio * span;
   if (cap >= base) return base;
@@ -424,8 +434,59 @@ function update_macd(p, c, up, down) {
 }
 
 function targets(kind, r1, c, e1, cfg) {
-  const ratios = (kind === 0 && r1 === .786) ? GARTLEY_TP : NORMAL_TP;
+  const original = (kind === 0 && r1 === .786) ? GARTLEY_TP : NORMAL_TP;
+  const mode = (kind === 5 || kind === 6) && cfg.crab_entry === '1.902' ? 'Default' : cfg.targets_type;
+  const ratios = { 'Default': original, 'First Target: 0.236': NORMAL_TP, 'First Target: 0.382': GARTLEY_TP, 'Extended Targets': EXTENDED_TP }[mode] || original;
   return ratios.map(r => cfg.price(e1 + (c - e1) * r));
+}
+function bolt_early_targets(c, d, cfg) {
+  const ratios = cfg.targets_type === 'Extended Targets' ? EXTENDED_TP : NORMAL_TP;
+  return [d].concat(ratios.slice(0, 6).map(r => cfg.price(d + (c - d) * r)));
+}
+function rebound_step(levels, prior, c, distance) {          // V55 prospective invalidation
+  if (!distance || !levels || levels.length !== 7) return [prior, false];
+  const crossed = k => k + distance < 7 && levels[k + distance] > levels[k];
+  if (crossed(prior) && c.high >= levels[prior + distance]) return [prior, true];
+  let floor = prior;
+  for (let k = 0; k < prior; k++) if (c.low <= levels[k]) { floor = k; break; }
+  return [floor, floor < prior && crossed(floor) && c.close >= levels[floor + distance]];
+}
+function rebound_key(p) { return [p.kind, p.kind === 7 ? null : p.xi, p.ai, p.bi, p.ci].join('|'); }
+function prospective_rebound(p, c, cfg) {
+  if (!cfg.rebound_distance || p.hit || !p.ready) return false;
+  let cancel;
+  if (p.kind !== 7 || cfg.lightning_bolt_prz !== 'PRZ 2 Only') {
+    [p.rebound_floor, cancel] = rebound_step(p.targets, p.rebound_floor, c, cfg.rebound_distance);
+    if (cancel) return true;
+  }
+  if (p.kind === 7 && cfg.lightning_bolt_prz !== 'PRZ Only' && p.early1 != null && p.early_targets) {
+    [p.early_rebound_floor, cancel] = rebound_step(p.early_targets, p.early_rebound_floor, c, cfg.rebound_distance);
+    if (cancel) return true;
+  }
+  return false;
+}
+function update_local_rsi(p, pair) {
+  if (!pair || !p.hit || p.local_rsi || p.strength_window_ended || p.closed || p.best_tp) return;
+  const [[i1, v1, r1], [i2, v2, r2]] = pair;
+  const bottom = (p.kind === 5 || p.kind === 6) && p.single ? p.sl : p.e2;
+  if (i1 > p.ci && i2 >= p.di && bottom <= v2 && v2 <= p.e1 && r1 != null && r2 != null && v2 < v1 && r2 > r1) p.local_rsi = true;
+}
+function alternative_x_selection(active, mode) {
+  if (mode === 'Show Both') return active;
+  const groups = new Map();
+  for (const p of active) if (p.ready && p.kind !== 7 && p.xi != null && p.x != null) {
+    const k = [p.bearish, p.kind, p.ai, p.bi].join('|');
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(p);
+  }
+  const main = new Map();
+  for (const [k, g] of groups) if (new Set(g.map(p => p.xi)).size > 1) {
+    let best = g[0];
+    for (const p of g) if (p.x < best.x || (p.x === best.x && p.xi < best.xi)) best = p;
+    main.set(k, best.xi);
+  }
+  return active.filter(p => { if (!p.ready || p.kind === 7) return true; const k = [p.bearish, p.kind, p.ai, p.bi].join('|');
+    return !main.has(k) || ((p.xi === main.get(k)) === (mode === 'Show Main')); });
 }
 function bolt_entries(ab, bc) {
   const j = argMin(0, BOLT_FIB.length, k => Math.abs(ab / bc - BOLT_FIB[k]));
@@ -481,6 +542,7 @@ class Engine {
     this.atr = cfg.stop_loss_method === 'Adaptive ATR' ? atr_series(this.candles) : null;
     this.breakout_tracker = new BreakoutTracker(this.candles, this.h, cfg); this.previous_breakout = []; this.current_breakout = [];
     this.major_lows = new Set(); this.major_highs = new Set(); this.extended_bolt = !!extended_bolt; this.extended_harmonics = !!extended_harmonics;
+    this.rebound_cancelled = new Map(); this.previous_local_pivot = null; this.local_rsi_pair = null;
   }
   positive(p) { return this.bearish ? p < 0 : p > 0; }
   support(e1, e2) {
@@ -615,20 +677,24 @@ class Engine {
       if (c.low > p.gate + EPS * 8 * Math.max(Math.abs(c.low), Math.abs(p.gate))) return true;
       p.ready = true; p.formed_bar = i;
     }
-    if ((p.kind === 5 || p.kind === 6) && !p.hit && (newly_ready ? c.close : c.high) >= p.b) return false;
+    if ((p.kind === 5 || p.kind === 6) && !cfg.crab_follow_bc && !p.hit && (newly_ready ? c.close : c.high) >= p.b) return false;
     const was_hit = p.hit;
     if (!p.hit) {
       let enter = p.kind !== 7 && c.low <= p.e1;
       if (p.kind === 7) {
         if (p.ci <= i && i < p.fixed_d && p.early1 != null && c.low <= p.early1 && c.high >= p.early2) {
           p.chosen = 2; p.e1 = p.early1; p.e2 = p.early2; p.sl = p.early_sl;
-          p.targets = [p.primary1].concat(p.targets.slice(0, -1));
+          p.targets = p.early_targets;
           enter = true;
         } else if (p.fixed_d <= i && i <= p.time_end && c.low <= p.primary1 && c.high >= p.primary2) {
           p.chosen = 1; enter = true;
         }
       }
       if (enter) { p.hit = true; p.di = i; }
+      else if (prospective_rebound(p, c, cfg)) {
+        const k = rebound_key(p); if (!this.rebound_cancelled.has(k)) this.rebound_cancelled.set(k, i);
+        return false;
+      }
     }
     if (p.hit && (p.best_tp > 0 || c.high >= p.targets[0] || original_stop_hit(p, c, cfg))) p.strength_window_ended = true;
     if (!was_hit || !p.strength_window_ended) this.update_trend(p, i, was_hit);
@@ -671,6 +737,7 @@ class Engine {
         if (p.best_tp >= 1 && p.tp1_bar == null) p.tp1_bar = i;
         if (p.second && p.e2_bar == null) p.e2_bar = i;
       }
+      update_local_rsi(p, this.local_rsi_pair);
       if (c.closed && p.best_tp === 0) {
         if (p.reversal && i > p.reversal_bar && c.close < p.reversal_low) { p.reversal = false; p.reversal_bar = p.reversal_low = null; }
         else if (!p.reversal && !p.closed && c.high < p.targets[0] && c.close >= p.sl && this.reversal(i)) { p.reversal = true; p.reversal_bar = i; p.reversal_low = c.low; }
@@ -682,6 +749,7 @@ class Engine {
   }
   register(s, i, kind, xi, x, rx, r_b, r_c, r1, r2, alternative) {
     const cfg = this.cfg;
+    if (this.rebound_cancelled.has([kind, kind === 7 ? null : xi, s.ai, s.bi, s.ci].join('|'))) return;
     const span = kind === 7 ? s.c - s.b : s.a - x;
     const origin = kind === 7 ? s.c : s.a;
     const e1 = cfg.price(origin - r1 * span), e2 = cfg.price(origin - r2 * span);
@@ -689,7 +757,7 @@ class Engine {
     const atr = this.atr && i ? this.atr[i - 1] : null;
     const ob = this.support(e1, e2), sl = stop_price(e1, e2, this.stop_support(e1, e2), cfg, kind, origin, span, r2, atr);
     const crab = kind === 5 || kind === 6;
-    const gate = crab ? s.a - 1.272 * (s.a - x) : s.c - cfg.prospective_threshold * (s.c - s.b);
+    const gate = crab && !cfg.crab_follow_bc ? s.a - parseFloat(cfg.crab_threshold) * (s.a - x) : s.c - cfg.prospective_threshold * (s.c - s.b);
     if (!(this.positive(sl) && sl <= e2)) return;
     const pool = alternative ? this.extra_x : this.active;
     const duplicate = pool.find(p => p.kind === kind && p.bi === s.bi && p.ci === s.ci && (!alternative || p.xi === xi)) || null;
@@ -699,8 +767,8 @@ class Engine {
       if (duplicate.born !== i || cmpTuple(rank, old_rank) <= 0) return;
     }
     const p = new Pattern({ kind, xi, ai: s.ai, bi: s.bi, ci: s.ci, born: i, x, a: s.a, b: s.b, c: s.c, rx, rb: s.rb,
-      ratio_b: r_b, ratio_c: r_c, ratio_d: r1, e1, e2, sl, gate, ready: !crab, targets: targets(kind, r1, s.c, e1, cfg),
-      support: ob, formed_bar: crab ? null : i, bearish: this.bearish });
+      ratio_b: r_b, ratio_c: r_c, ratio_d: r1, e1, e2, sl, gate, ready: !crab || cfg.crab_follow_bc, targets: targets(kind, r1, s.c, e1, cfg),
+      support: ob, formed_bar: crab && !cfg.crab_follow_bc ? null : i, bearish: this.bearish });
     p.primary1 = e1; p.primary2 = e2;
     p.xb = kind !== 7 && xi != null && divergence(x, rx, s.b, s.rb);
     p.fib_accurate = fibonacci_accurate(p);
@@ -712,7 +780,7 @@ class Engine {
       const alt1 = cfg.price(s.c - 1.272 * (s.a - s.b)), alt2 = cfg.price(s.c - 1.618 * (s.a - s.b));
       if (alt1 > alt2 && this.positive(alt1) && this.positive(alt2) && alt1 < e1) {
         const sl2 = stop_price(alt1, alt2, this.stop_support(alt1, alt2), cfg, 7, s.c, s.a - s.b, 1.618, atr);
-        if (this.positive(sl2) && sl2 <= alt2) { p.early1 = alt1; p.early2 = alt2; p.early_sl = sl2; }
+        if (this.positive(sl2) && sl2 <= alt2) { p.early1 = alt1; p.early2 = alt2; p.early_sl = sl2; p.early_targets = bolt_early_targets(s.c, e1, cfg); }
       }
     }
     if (this.h[i] < p.c && this.update(p, i)) {
@@ -721,6 +789,7 @@ class Engine {
     }
   }
   scan_seed(s, i, early, crabs) {
+    const cfg_follow = e => e.cfg.crab_follow_bc;
     const ab = s.a - s.b, bc = s.c - s.b;
     if (!(ab > 0) || !(bc > 0) || s.ci <= s.bi) return;
     const rc = bc / ab, ordinary = Math.max(s.before_b, s.c) <= s.a;
@@ -757,7 +826,7 @@ class Engine {
     for (const xi of xs) {
       const x = this.l[xi], rb = ab / (s.a - x);
       for (let k = 0; k < 7; k++) {
-        if (!((k === 5 || k === 6) ? crabs : early)) continue;
+        if (!((k === 5 || k === 6) ? (cfg_follow(this) ? early : crabs) : early)) continue;
         if (!(B_LO[k] <= rb && rb <= B_HI[k] && C_LO[k] <= rc && rc <= C_HI[k] && (k === 4 || ordinary))) continue;
         let r1 = E1_R[k], r2 = E2_R[k];
         if ((k === 4 && s.c - 1.618 * bc < x) || (k === 0 && s.c - ab < x)) { r1 = 1.13; r2 = 1.272; }
@@ -767,7 +836,7 @@ class Engine {
   }
   run() {
     for (let i = 0; i < this.candles.length; i++) this.step(i);
-    return { candles: this.original, active: this.merged(), blocks: this.blocks };
+    return { candles: this.original, active: this.merged(), blocks: this.blocks, rebound_cancelled: this.rebound_cancelled };
   }
   // ordinary patterns + extra-X patterns (extra ones never duplicate an ordinary kind/X/B/C), by birth
   merged() {
@@ -778,6 +847,12 @@ class Engine {
   }
   step(i) {
     const cfg = this.cfg, c = this.candles[i];
+    this.local_rsi_pair = null;
+    if (c.closed && pivot(this.l, i - 2, 2, 2, false)) {          // V53: local confirmed 2-left/2-right lows for the CD RSI divergence
+      const cur = [i - 2, this.l[i - 2], this.rsi[i - 2]];
+      if (this.previous_local_pivot != null) this.local_rsi_pair = [this.previous_local_pivot, cur];
+      this.previous_local_pivot = cur;
+    }
     const j = i - cfg.major;
     if (pivot(this.l, j, cfg.major, cfg.major, false)) this.major_lows.add(j);
     if (this.extended_bolt && pivot(this.h, j, cfg.major, cfg.major, true)) this.major_highs.add(j);
@@ -845,12 +920,16 @@ class Result {
   get displayed() {
     const cfg = this.settings;
     let eligible = [];
-    this.active.forEach((p, i) => {
+    alternative_x_selection(this.active, cfg.alternative_x_mode).forEach((p, i) => {
       if (p.ready && cfg.visible.includes(p.name) && status_visible(p, cfg) && display_zones(p, cfg).some(Boolean) && display_pattern(p, cfg).score >= cfg.min_strength)
         eligible.push([i, p, shape(p)]);
     });
     const mode = cfg.overlap_mode;
     eligible = eligible.filter(item => !cfg.high_precision_only || item[1].fib_accurate).sort((u, v) => v[0] - u[0]);
+    if (cfg.lightning_bolt_overlap === 'Hide Shared BC') {               // V54: hide a Bolt sharing B and C with a classical pattern
+      const keys = new Set(eligible.filter(o => o[1].kind !== 7).map(o => [o[1].bearish, o[1].bi, o[1].ci, o[1].b, o[1].c].join('|')));
+      eligible = eligible.filter(o => o[1].kind !== 7 || !keys.has([o[1].bearish, o[1].bi, o[1].ci, o[1].b, o[1].c].join('|')));
+    }
     if (mode === 'Show All Patterns') return eligible.slice(0, cfg.max_draw).map(o => o[1]);
     const byRank = eligible.slice().sort((u, v) => -cmpTuple(strength_rank(u), strength_rank(v)));
     const keep = [];
@@ -883,7 +962,7 @@ class Result {
         targets: p.targets.map(v => sg * v), early1: neg(p.early1), early2: neg(p.early2), early_sl: neg(p.early_sl),
         xi: p.xi, ai: p.ai, bi: p.bi, ci: p.ci, born: p.born, di: p.di, formed_bar: p.formed_bar,
         hit: p.hit, best_tp: p.best_tp, closed: p.closed,
-        support: !!p.support, trend: !!p.trend, mac: p.mac, fib_accurate: p.fib_accurate, divergence: !!(p.xd || p.bd || p.xb),
+        support: !!p.support, trend: !!p.trend, mac: p.mac, fib_accurate: p.fib_accurate, divergence: !!(p.xd || p.bd || p.xb || p.local_rsi),
         fvg: p.fvg_zone != null, tlb: !!p.tlb, reversal: !!p.reversal, fixed_d: p.fixed_d, time_end: p.time_end, primary1: p.primary1, primary2: p.primary2,
         x_time: ts(p.xi), a_time: ts(p.ai), b_time: ts(p.bi), c_time: ts(p.ci), formed_time: ts(p.formed_bar),
         entry_time: ts(p.di), discovered_time: ts(p.born),
@@ -893,6 +972,13 @@ class Result {
 }
 
 // three replays per direction, merged like the canonical V47 JS: ordinary (+extra X), older Bolts, major-A classical
+// V55: a pattern cancelled by the prospective rebound in any of the three replays is dropped from all of them
+// (kept only if it had already been entered on or before that bar)
+function cancelFilter(engines) {
+  const m = new Map();
+  for (const en of engines) for (const [k, b] of en.rebound_cancelled) m.set(k, m.has(k) ? Math.min(m.get(k), b) : b);
+  return p => { const b = m.get(rebound_key(p)); return b == null || (p.hit && p.di <= b); };
+}
 function mergeTriple(o, e, k) {
   const list = o.merged ? o.merged() : o.active.slice();
   const seen = new Set(list.filter(p => p.kind === 7).map(p => p.bi + ',' + p.ci));
@@ -908,6 +994,8 @@ function scan(candles, settings) {
     if (cfg.patterns_type === (bearish ? 'Bullish Patterns' : 'Bearish Patterns')) continue;
     const o = new Engine(candles, cfg, bearish, false), e = new Engine(candles, cfg, bearish, true), k = new Engine(candles, cfg, bearish, true, 0, true);
     for (let i = 0; i < o.candles.length; i++) { o.step(i); e.step(i); k.step(i); }
+    const keep = cancelFilter([o, e, k]);
+    for (const en of [o, e, k]) { en.active = en.active.filter(keep); en.extra_x = en.extra_x.filter(keep); }
     results.push({ candles: o.original, active: mergeTriple(o, e, k), blocks: o.blocks });
   }
   const all = [].concat(...results.map(r => r.active)).sort((u, v) => u.born - v.born);
@@ -943,7 +1031,7 @@ function replay(candles, cfg, opts) {
     if (i < from) continue;
     const minBorn = i - W + 1;
     let merged = [];
-    for (const t of trips) merged = merged.concat(mergeTriple(t[0], t[1], t[2]).map(p => [p, t]));
+    for (const t of trips) { const keep = cancelFilter(t); merged = merged.concat(mergeTriple(t[0], t[1], t[2]).filter(keep).map(p => [p, t])); }
     merged = merged.filter(([p]) => p.born >= minBorn).sort((u, v) => u[0].born - v[0].born);
     const res = new Result(candles, merged.map(m => m[0]), [], cfg);
     const shown = new Set(res.displayed);
@@ -960,7 +1048,7 @@ function replay(candles, cfg, opts) {
       const avg = (e1 + e2) / 2, cl = candles[i].close;
       const rec = {
         key, bar: i, time: candles[i].timestamp, kind: p.kind, name: p.name, dir: p.bearish ? 'Bearish' : 'Bullish',
-        alert: shown.has(p), strength: p.score, support: p.support != null, divergence: !!(p.xd || p.bd || p.xb), mac: !!p.mac,
+        alert: shown.has(p), strength: p.score, support: p.support != null, divergence: !!(p.xd || p.bd || p.xb || p.local_rsi), mac: !!p.mac,
         fib: !!p.fib_accurate, trend: !!p.trend, fvg: p.fvg_zone != null, tlb: !!p.tlb, rev: !!p.reversal, e1, e2, sl, targets: tg,
         x: p.x == null ? null : sg * p.x, a: sg * p.a, b: sg * p.b, c: sg * p.c, xi: p.xi, ai: p.ai, bi: p.bi, ci: p.ci,
         sl_pct: 100 * Math.abs(avg - sl) / Math.abs(avg), rrr: Math.abs(tg[0] - avg) / Math.abs(avg - sl),
@@ -992,7 +1080,7 @@ function replay(candles, cfg, opts) {
 const APEX = { NEAR_PCT: 0.6, STOP_TARGET: 4 };
 
 const HSI = { NAMES, STATUSES, Settings, Engine, Result, Pattern, scan, display_zones, display_pattern, zone_eligible,
-  zone_reason, status_visible, fib_error, fibonacci_accurate, replay, atrPct, volRatio, stop_price, makePrice, validCandle, APEX, version: 'V50-js-1' };
+  zone_reason, status_visible, fib_error, fibonacci_accurate, replay, atrPct, volRatio, stop_price, makePrice, validCandle, APEX, version: 'V55-js-1' };
 if (typeof module !== 'undefined' && module.exports) module.exports = HSI;
 else root.HSI = HSI;
 })(typeof self !== 'undefined' ? self : this);
