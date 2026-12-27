@@ -7,8 +7,8 @@
     "4h"
   ],
   "min_strength": 3,
-  "min_stop_loss": 1,
-  "max_stop_loss": 4,
+  "min_stop_loss": 1.5,
+  "max_stop_loss": 5,
   "minimum_rrr": "1.5:1",
   "prospective_threshold": 1,
   "patterns": [
@@ -29,8 +29,9 @@
   "trade_usdt": 50,
   "max_open_trades": 3,
   "daily_max_loss_usdt": 15,
-  "updated": "2026-12-25T08:02:00+03:00",
+  "updated": "2026-12-28T02:20:00+03:00",
   "freechart_hide": [
     "XPL"
-  ]
+  ],
+  "prospective_invalidation": "3-Target Rebound"
 }

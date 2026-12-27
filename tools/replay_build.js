@@ -36,7 +36,7 @@ const core = fs.readFileSync(path.join(A, 'core.js'), 'utf8');
 const COINS = core.match(/const COINS = \('([^']+)'\)/)[1].split(/\s+/).map(c => c + 'USDT');
 const BOT = Function('return ' + core.match(/const BOT = (\{[^}]+\})/)[1])();
 const set = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs', 'settings.json'), 'utf8'));
-for (const k of ['prospective_threshold', 'min_strength', 'min_stop_loss', 'max_stop_loss', 'minimum_rrr']) if (set[k] != null) BOT[k] = set[k];
+for (const k of ['prospective_threshold', 'min_strength', 'min_stop_loss', 'max_stop_loss', 'minimum_rrr', 'prospective_invalidation']) if (set[k] != null) BOT[k] = set[k];
 if (Array.isArray(set.patterns) && set.patterns.length) BOT.visible = set.patterns.slice();
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));

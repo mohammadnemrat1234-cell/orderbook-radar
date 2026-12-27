@@ -1341,14 +1341,14 @@ CHANNEL_LINK = 'https://t.me/Suhaib_HSI_Signals_bot'
 SITE_URL = 'https://mohammadnemrat1234-cell.github.io/orderbook-radar/'   # signal page (GitHub Pages)
 FREECHART_LAYOUT = 'l_73991f5a-8616-4896-a6bf-72edab07eeeb'
 TIMEFRAMES = ['30m', '1h', '2h', '4h']   # can be changed from the website settings page
-ALLOWED_TFS = ('5m', '15m', '30m', '1h', '2h', '4h')
+ALLOWED_TFS = ('5m', '15m', '30m', '1h', '2h', '4h', '1d')   # Suhaib 28/12: 5m/15m/1d selectable, current ones unchanged
 DIRECTION = 'Bullish Patterns'       # bullish (spot) patterns only
 PROSPECTIVE_THRESHOLD = 1.0
 CRAB_THRESHOLD = '1.272 XA'          # V55: Crab / Deep Crab detection gate
-PROSPECTIVE_INVALIDATION = '2-Target Rebound'   # V55: cancel before entry after a rebound of 2 targets
+PROSPECTIVE_INVALIDATION = '3-Target Rebound'   # Suhaib 28/12: cancel before entry after a rebound of 3 targets (changeable in the bot)
 TARGETS_TYPE = 'Default'             # V55: target ladder
-MIN_STRENGTH = 0                     # 0-8: every strength is accepted (live value from docs/settings.json)
-MIN_STOP_LOSS, MAX_STOP_LOSS = 1.0, 4.0   # % from the average entry (or the single entry), both inclusive
+MIN_STRENGTH = 3                     # Suhaib 28/12: APEX goes out at ANY strength; this is the strength needed for the Entry 1 message
+MIN_STOP_LOSS, MAX_STOP_LOSS = 1.5, 5.0   # Suhaib 28/12; % from the average entry (or the single entry), both inclusive
 MINIMUM_RRR = '1.5:1'
 APEX_NEAR_PCT = 0.6                  # near-entry APEX zone: ENTRY 1 < price <= ENTRY 1 * 1.006
 APEX_STOP_TARGET = 4                 # no more APEX once price reaches T4 before entry
@@ -1556,6 +1556,7 @@ def _validated(j):
     if 'min_stop_loss' in out and 'max_stop_loss' in out and out['min_stop_loss'] >= out['max_stop_loss']:
         out.pop('min_stop_loss'); out.pop('max_stop_loss')
     if j.get('minimum_rrr') in ('All Ratios', '1:1', '1.5:1', '2:1', '2.5:1', '3:1'): out['minimum_rrr'] = j['minimum_rrr']
+    if j.get('prospective_invalidation') in INVALIDATION_MODES: out['prospective_invalidation'] = j['prospective_invalidation']
     try:
         if float(j['prospective_threshold']) in (.382, .5, .618, .886, 1., 1.13): out['prospective_threshold'] = float(j['prospective_threshold'])
     except Exception: pass
@@ -1575,7 +1576,7 @@ def _validated(j):
 def refresh_remote_settings(force=False):
     """Read the settings saved from the website. Checked every 5 minutes; never crashes the bot."""
     global _remote_last, _remote_checked, CHANNEL_ON, STRENGTH_ALERTS, TRADING_ON, VISIBLE_PATTERNS, FREECHART_HIDE
-    global MIN_STRENGTH, MIN_STOP_LOSS, MAX_STOP_LOSS, MINIMUM_RRR, PROSPECTIVE_THRESHOLD
+    global MIN_STRENGTH, MIN_STOP_LOSS, MAX_STOP_LOSS, MINIMUM_RRR, PROSPECTIVE_THRESHOLD, PROSPECTIVE_INVALIDATION
     global TIMEFRAMES, APEX_NEAR_PCT, APEX_STOP_TARGET, CATCHUP_HOURS_ON_START, TRADE_USDT, MAX_OPEN_TRADES, DAILY_MAX_LOSS_USDT
     if not USE_REMOTE_SETTINGS or (not force and time.time() - _remote_checked < 300): return
     _remote_checked = time.time()
@@ -1598,12 +1599,13 @@ def refresh_remote_settings(force=False):
     MIN_STRENGTH = v.get('min_strength', MIN_STRENGTH); TIMEFRAMES = list(v.get('timeframes', TIMEFRAMES))
     MIN_STOP_LOSS = v.get('min_stop_loss', MIN_STOP_LOSS); MAX_STOP_LOSS = v.get('max_stop_loss', MAX_STOP_LOSS)
     MINIMUM_RRR = v.get('minimum_rrr', MINIMUM_RRR); PROSPECTIVE_THRESHOLD = v.get('prospective_threshold', PROSPECTIVE_THRESHOLD)
+    PROSPECTIVE_INVALIDATION = v.get('prospective_invalidation', PROSPECTIVE_INVALIDATION)
     APEX_NEAR_PCT = v.get('apex_near_pct', APEX_NEAR_PCT); APEX_STOP_TARGET = v.get('apex_stop_target', APEX_STOP_TARGET)
     CATCHUP_HOURS_ON_START = v.get('catchup_hours', CATCHUP_HOURS_ON_START)
     if not os.environ.get('TRADE_USDT_LOCK'):
         TRADE_USDT = v.get('trade_usdt', TRADE_USDT); MAX_OPEN_TRADES = v.get('max_open_trades', MAX_OPEN_TRADES)
         DAILY_MAX_LOSS_USDT = v.get('daily_max_loss_usdt', DAILY_MAX_LOSS_USDT)
-    txt = (f'القناة: {"تعمل" if CHANNEL_ON else "متوقفة"} | الفريمات: {" ".join(TIMEFRAMES)} | القوة {MIN_STRENGTH}+ | الستوب {MIN_STOP_LOSS:g}%–{MAX_STOP_LOSS:g}% | RRR {MINIMUM_RRR} | '
+    txt = (f'القناة: {"تعمل" if CHANNEL_ON else "متوقفة"} | الفريمات: {" ".join(TIMEFRAMES)} | Entry 1 للقوة {MIN_STRENGTH}+ | {PROSPECTIVE_INVALIDATION} | الستوب {MIN_STOP_LOSS:g}%–{MAX_STOP_LOSS:g}% | RRR {MINIMUM_RRR} | '
            f'Threshold {PROSPECTIVE_THRESHOLD:g} | APEX {APEX_NEAR_PCT:g}% حتى T{APEX_STOP_TARGET} | تنبيهات تغيّر القوة: {"نعم" if STRENGTH_ALERTS else "لا"} | '
            f'النماذج: {len(VISIBLE_PATTERNS or NAMES)}/8 | التداول الحقيقي: {("يعمل " + f"{TRADE_USDT:g}$ × {MAX_OPEN_TRADES}") if (TRADING_ON and BINANCE_KEY_SET) else "لا يعمل (لا توجد مفاتيح باينانس في كولاب)" if TRADING_ON else "موقوف من الموقع"}')
     log(('Website settings: ' if first else 'Website settings CHANGED: ') + txt)
@@ -1858,7 +1860,7 @@ def tracker_text(tr, kind, k, ev_ms):
 CANCEL_REASONS = {'c': 'Price broke above point C before entry.',
                   'b': 'Price broke above point B before entry.',
                   'expire': 'Lightning Bolt expired. The allowed entry time has ended.',
-                  'rebound': 'Price rebounded two targets before entry (Prospective Invalidation).'}
+                  'rebound': 'Price rebounded {n} before entry (Prospective Invalidation).'}
 
 
 # ---------------- Prospective scan ----------------
@@ -1868,7 +1870,7 @@ def make_settings(tick):
                     alternative_x_mode='Show Main', lightning_bolt_overlap='Hide Shared BC', targets_type=TARGETS_TYPE,
                     tick_size=tick, patterns_type=DIRECTION, prospective_threshold=PROSPECTIVE_THRESHOLD,
                     calculated_bars=CALCULATED_BARS, lookback=LOOKBACK,
-                    min_strength=MIN_STRENGTH, min_stop_loss=MIN_STOP_LOSS, max_stop_loss=MAX_STOP_LOSS,
+                    min_strength=0, min_stop_loss=MIN_STOP_LOSS, max_stop_loss=MAX_STOP_LOSS,   # APEX at any strength (Suhaib 28/12)
                     minimum_rrr=MINIMUM_RRR, high_precision_only=False, overlap_mode="Don't Repeat Same Pattern",
                     stop_loss_method='Below OBs', stop_loss_type='Candle Close', trailing_type='2-Target Trailing',
                     entry1_as_target=True, **({'visible': VISIBLE_PATTERNS} if VISIBLE_PATTERNS else {}))
@@ -1995,7 +1997,7 @@ def _safe_fetch(sym, tf, now_ms):
     try: closed_candles(sym, tf, now_ms)
     except Exception as e: log(f'{sym} {tf}: fetch error {e}')
 
-TF_ORDER = ['4h', '2h', '1h', '30m', '15m', '5m']     # bigger timeframe first: it wins a same-pattern duplicate
+TF_ORDER = ['1d', '4h', '2h', '1h', '30m', '15m', '5m']     # bigger timeframe first: it wins a same-pattern duplicate
 
 def run_cycle(tfs, ticks, state, catchup_hours=0, bars=None):
     global _qual_reset
@@ -2153,6 +2155,7 @@ def daily_report(state):
     if state.get('report_day') is None: state['report_day'] = today; return
     y = (datetime.now(TZ_JO) - timedelta(days=1)).strftime('%Y-%m-%d')
     rows = [p for p in state.get('results', []) if datetime.fromtimestamp(p['ms'] / 1000, TZ_JO).strftime('%Y-%m-%d') == y]
+    if not rows: state['report_day'] = today; return          # nothing closed (trades are followed in the VIP channel now)
     w = sum(p['cls'] == 'win' for p in rows); l = sum(p['cls'] == 'loss' for p in rows); e = sum(p['cls'] == 'even' for p in rows)
     wr = f'{100 * w / len(rows):.2f}'.rstrip('0').rstrip('.') if rows else '0'
     lines = ['📊 Daily Trading Report', f'📅 {y}', '', f'📋 Closed Trades: {len(rows)}', f'🟢 Profitable: {w}', f'🔴 Losing: {l}',
@@ -2169,9 +2172,16 @@ def cancel_pattern(tr, why):
     """Reply 'Trade Cancelled' to the main APEX. The APEX itself is never edited (Mohammad: no edits, only new replies)."""
     coin = tr['sym'][:-4]
     ev_ms = tr.get('cancel_ms') or int(time.time() * 1000)
-    tg_send(f'#{coin}/USDT Trade Cancelled ❌\nReason: {CANCEL_REASONS[why]}\n{time_line(ev_ms)}', reply_to=tr.get('apex_msg'))
-    tr['state'] = 'done'; tr['frozen'] = True; tr['reason'] = f'pattern invalidated: {CANCEL_REASONS[why]}'
-    log(f'CANCEL: {tr["sym"]} {tr["tf"]} {tr["name"]} — {CANCEL_REASONS[why]}')
+    n = INVALIDATION_MODES.index(PROSPECTIVE_INVALIDATION) if PROSPECTIVE_INVALIDATION in INVALIDATION_MODES else 2
+    reason = CANCEL_REASONS[why].replace('{n}', 'one target' if n == 1 else f'{n} targets')
+    tg_send(f'#{coin}/USDT Trade Cancelled ❌\nReason: {reason}\n{time_line(ev_ms)}', reply_to=tr.get('apex_msg'))
+    # Suhaib 28/12: the APEX itself is marked — '💎 PAIR: GTC/USDT' becomes '💎 PAIR: GTC/USDT ❌ ملغية'
+    try:
+        old = tr.get('apex_text') or tr_apex(tr); pl = PAIR_LINE.format(coin)
+        if pl in old and '❌ ملغية' not in old: tg_edit(tr.get('apex_msg'), old.replace(pl, pl + ' ❌ ملغية', 1))
+    except Exception as e: log(f'APEX cancel edit {tr["sym"]}: {e}')
+    tr['state'] = 'done'; tr['frozen'] = True; tr['reason'] = f'pattern invalidated: {reason}'
+    log(f'CANCEL: {tr["sym"]} {tr["tf"]} {tr["name"]} — {reason}')
     log_track('cancel', tr, why)
 
 def send_events(tr, state):
@@ -2206,23 +2216,22 @@ def monitor_once(state):
                 if tr['state'] != 'intrade':
                     act = pre_step(tr, minutes, price, now_ms)
                     if act in ('c', 'b', 'expire', 'rebound'): cancel_pattern(tr, act)
-                    elif act == 'near':
-                        mid = tg_send(tr_apex(tr) + '\n' + time_line(now_ms), reply_to=tr['apex_msg'], dedupe=False)   # + when price came near
-                        if mid: log(f'APEX near-entry: {tr["sym"]} {tr["tf"]} {tr["name"]} price {price}'); log_track('apex', tr, f'price {price}')
-                        else: tr['state'] = 'armed'                  # retry next check
-                    elif act == 'bolt2':
-                        # Price leads time: new APEX with the PRZ 2 levels (reply to the main APEX), new details, then Entry 1
-                        t_act = tr['e1_min'] + 60_000
-                        mid = tg_send(tr_apex(tr, t_act), reply_to=tr['apex_msg'], dedupe=False)
-                        if mid and mid > 0: tr['apex_ref'] = mid
-                        tr['det_kind'] = 'bolt2'; tr['det_time'] = t_act; tr['frozen'] = False
-                        det = tg_send(details_text(tr), buttons_for(tr), reply_to=tr['apex_ref'])
-                        tr['det_msg'] = det if det and det > 0 else None
-                        log(f'BOLT PRZ 2 activated: {tr["sym"]} {tr["tf"]}')
+                    # Suhaib 28/12: the APEX goes out once only (no near-entry repeat); price reaching ENTRY 1 -> one
+                    # 'Entry 1' reply to the APEX if the strength is >= MIN_STRENGTH, then the bot stops following it
+                    # (the VIP channel's tracker takes over from that message).
                     if tr['state'] == 'intrade':
-                        run_trade(tr, [m for m in minutes if m[0] >= tr['e1_min']], now_ms)
+                        tr['apex_ref'] = tr.get('apex_msg')
+                        if tr.get('strength', 0) >= MIN_STRENGTH:
+                            tr['events'] = [e for e in tr['events'] if e[0] == 'e1']
+                            tr['reason'] = f'Entry 1 sent (strength {tr.get("strength", 0)}/8) — no tracking after entry'
+                        else:
+                            tr['events'] = []
+                            tr['reason'] = f'entry reached with strength {tr.get("strength", 0)}/8 < {MIN_STRENGTH} — no Entry 1'
+                        send_events(tr, state)
+                        tr['state'] = 'done'; tr['frozen'] = True
                 else:
-                    run_trade(tr, minutes, now_ms)
+                    tr['events'] = []; tr['state'] = 'done'; tr['frozen'] = True
+                    tr['reason'] = 'tracking after entry stopped (Suhaib 28/12)'
                 send_events(tr, state)
                 tr['last_min'] = minutes[-1][0]          # re-read the forming minute next time
             if tr['state'] == 'done':
@@ -2408,6 +2417,7 @@ def _today_loss(state):
 def trader_on_signal(info, state):
     """Called once for every new bullish signal that was posted to the channel."""
     if not (TRADING and TRADING_READY) or info['dir'] != 'Bullish': return
+    if info.get('strength', 0) < MIN_STRENGTH: return          # only VIP-grade patterns are traded (Suhaib 28/12)
     if not TRADING_ON: tg_private(f'⏸ {info["sym"]}: إشارة جديدة لكن التداول موقوف من الموقع — لم يتم الدخول'); return
     sym = info['sym']
     if info.get('single'):
@@ -2641,7 +2651,7 @@ def admin_values():
     return {'channel_on': CHANNEL_ON, 'min_strength': MIN_STRENGTH, 'minimum_rrr': MINIMUM_RRR, 'min_stop_loss': MIN_STOP_LOSS,
             'max_stop_loss': MAX_STOP_LOSS, 'timeframes': list(TIMEFRAMES), 'patterns': list(VISIBLE_PATTERNS or NAMES),
             'prospective_threshold': PROSPECTIVE_THRESHOLD, 'upgrade_alerts': STRENGTH_ALERTS, 'apex_near_pct': APEX_NEAR_PCT,
-            'apex_stop_target': APEX_STOP_TARGET, 'catchup_hours': CATCHUP_HOURS_ON_START}
+            'apex_stop_target': APEX_STOP_TARGET, 'catchup_hours': CATCHUP_HOURS_ON_START, 'prospective_invalidation': PROSPECTIVE_INVALIDATION}
 
 def bolt_off():
     return 'Lightning Bolt' not in (VISIBLE_PATTERNS or NAMES)
@@ -2650,19 +2660,19 @@ PANEL = {'open': False, 'at': 0, 'hist': []}
 def admin_text(op=None):
     v = admin_values()
     if not (PANEL['open'] if op is None else op):
-        return (f'⚙️ إعدادات القناة (للمشرفين) — القوة {v["min_strength"]}+ · RRR {v["minimum_rrr"]} · الستوب {v["min_stop_loss"]:g}–{v["max_stop_loss"]:g}% · '
+        return (f'⚙️ إعدادات القناة (للمشرفين) — Entry 1 للقوة {v["min_strength"]}+ · RRR {v["minimum_rrr"]} · الستوب {v["min_stop_loss"]:g}–{v["max_stop_loss"]:g}% · '
                 f'{" ".join(v["timeframes"])} · {"تعمل ✅" if v["channel_on"] else "متوقفة ⛔"}'
                 + (f'\n✏️ آخر تعديل: {PANEL["hist"][-1]}' if PANEL['hist'] else ''))
     return ('⚙️ لوحة إعدادات القناة — للمشرفين فقط\n'
             '(اضغط أي زر للتغيير، ويطبَّق فوراً على الإشارات الجديدة)\n\n'
             f'📡 القناة: {"تعمل ✅" if v["channel_on"] else "متوقفة ⛔"}\n'
-            f'💪 أقل قوة: {v["min_strength"]}/8\n'
+            f'💪 أقل قوة لرسالة Entry 1: {v["min_strength"]}/8 (النماذج الاستباقية تنزل بأي قوة)\n'
             f'⚖️ أقل عائد/مخاطرة: {"أي نسبة" if v["minimum_rrr"] == "All Ratios" else v["minimum_rrr"]}\n'
             f'🛑 الستوب: {v["min_stop_loss"]:g}% – {v["max_stop_loss"]:g}%\n'
+            f'↩️ إلغاء قبل الدخول: {v["prospective_invalidation"]}\n'
             f'⏱️ الفريمات: {" ".join(v["timeframes"])}\n'
             f'🧩 النماذج: {len(v["patterns"])}/8\n'
             f'🎯 Threshold: {v["prospective_threshold"]:g}\n'
-            f'🔔 APEX: عند {v["apex_near_pct"]:g}% فوق الدخول · يتوقف عند T{v["apex_stop_target"]}\n'
             f'📈 تنبيهات تغيّر القوة: {"نعم" if v["upgrade_alerts"] else "لا"}\n'
             f'⏪ الإشارات الفائتة عند التشغيل: آخر {v["catchup_hours"]:g} ساعات\n'
             + ('\n\n✏️ آخر التعديلات:\n' + '\n'.join(PANEL['hist'][-3:]) if PANEL['hist'] else ''))
@@ -2673,24 +2683,26 @@ def admin_kb(op=None):
     v = admin_values(); ck = lambda on: '✅ ' if on else ''
     H = lambda t: [{'text': f'━━ {t} ━━', 'callback_data': 's:nop'}]
     kb = [[{'text': ('⛔ أوقف إرسال الإشارات' if v['channel_on'] else '▶️ شغّل إرسال الإشارات'), 'callback_data': 's:ch'}]]
-    kb.append(H('💪 أقل قوة للنموذج'))
+    kb.append(H('💪 أقل قوة لرسالة Entry 1'))
     kb.append([{'text': ck(v['min_strength'] == k) + str(k), 'callback_data': f's:ms:{k}'} for k in range(0, 5)])
     kb.append([{'text': ck(v['min_strength'] == k) + str(k), 'callback_data': f's:ms:{k}'} for k in range(5, 9)])
     kb.append(H('⚖️ أقل عائد/مخاطرة'))
     kb.append([{'text': ck(v['minimum_rrr'] == r) + ('أي' if r == 'All Ratios' else r), 'callback_data': f's:rr:{r}'} for r in ('All Ratios', '1:1', '1.5:1')])
     kb.append([{'text': ck(v['minimum_rrr'] == r) + r, 'callback_data': f's:rr:{r}'} for r in ('2:1', '2.5:1', '3:1')])
-    kb.append(H('🛑 نسبة الستوب'))
-    kb.append([{'text': ck(v['min_stop_loss'] == a and v['max_stop_loss'] == b) + f'{a:g}-{b:g}%', 'callback_data': f's:sl:{a:g}-{b:g}'} for a, b in ((1, 3), (1, 4), (2, 4), (1, 5), (0, 30))])
+    kb.append(H('🛑 أقل ستوب'))
+    kb.append([{'text': ck(v['min_stop_loss'] == a) + f'{a:g}%', 'callback_data': f's:sn:{a:g}'} for a in (1, 1.5, 2, 2.5)])
+    kb.append(H('🛑 أعلى ستوب'))
+    kb.append([{'text': ck(v['max_stop_loss'] == b) + f'{b:g}%', 'callback_data': f's:sx:{b:g}'} for b in (4, 5, 6, 7)])
+    kb.append(H('↩️ Target Rebound (إلغاء قبل الدخول)'))
+    kb.append([{'text': ck(v['prospective_invalidation'] == m) + ('Off' if m == 'Off' else m.split('-')[0] + ' T'), 'callback_data': f's:iv:{i}'} for i, m in enumerate(INVALIDATION_MODES)])
     kb.append(H('⏱️ الفريمات'))
-    kb.append([{'text': ('✅ ' if tf in v['timeframes'] else '⬜ ') + tf, 'callback_data': f's:tf:{tf}'} for tf in ('30m', '1h', '2h', '4h')])
+    kb.append([{'text': ('✅ ' if tf in v['timeframes'] else '⬜ ') + tf, 'callback_data': f's:tf:{tf}'} for tf in ALLOWED_TFS[:4]])
+    kb.append([{'text': ('✅ ' if tf in v['timeframes'] else '⬜ ') + tf, 'callback_data': f's:tf:{tf}'} for tf in ALLOWED_TFS[4:]])
     kb.append(H('🧩 النماذج'))
     kb.append([{'text': ('✅ ' if n in v['patterns'] else '⬜ ') + n, 'callback_data': f's:pt:{n}'} for n in NAMES[:4]])
     kb.append([{'text': ('✅ ' if n in v['patterns'] else '⬜ ') + n, 'callback_data': f's:pt:{n}'} for n in NAMES[4:]])
     kb.append(H('🎯 Threshold (متى يظهر النموذج)'))
     kb.append([{'text': ck(v['prospective_threshold'] == t) + f'{t:g}', 'callback_data': f's:th:{t:g}'} for t in (0.618, 0.886, 1.0, 1.13)])
-    kb.append(H('🔔 تنبيه APEX'))
-    kb.append([{'text': ck(v['apex_near_pct'] == a) + f'{a:g}%', 'callback_data': f's:an:{a:g}'} for a in (0.3, 0.6, 1.0, 1.5)])
-    kb.append([{'text': ck(v['apex_stop_target'] == k) + f'حتى T{k}', 'callback_data': f's:at:{k}'} for k in (2, 3, 4, 5)])
     kb.append(H('📈 تنبيهات وإعادة تشغيل'))
     kb.append([{'text': ('✅ ' if v['upgrade_alerts'] else '⬜ ') + 'تنبيهات تغيّر القوة', 'callback_data': 's:ua'}])
     kb.append([{'text': ck(v['catchup_hours'] == h) + f'فائتة {h:g} س', 'callback_data': f's:cu:{h:g}'} for h in (0, 1, 3, 6)])
@@ -2721,11 +2733,21 @@ def admin_apply(state, data, who):
     v = admin_values(); kind, _, arg = data[2:].partition(':')
     yn = lambda b: 'نعم' if b else 'لا'
     if kind == 'ch': ch = {'channel_on': not v['channel_on']}; lab = ('إرسال الإشارات', 'يعمل' if v['channel_on'] else 'متوقف', 'متوقف' if v['channel_on'] else 'يعمل')
-    elif kind == 'ms': ch = {'min_strength': int(arg)}; lab = ('أقل قوة', f'{v["min_strength"]}/8', f'{arg}/8')
+    elif kind == 'ms': ch = {'min_strength': int(arg)}; lab = ('أقل قوة لـ Entry 1', f'{v["min_strength"]}/8', f'{arg}/8')
     elif kind == 'rr': ch = {'minimum_rrr': arg}; lab = ('أقل عائد/مخاطرة', v['minimum_rrr'], arg)
     elif kind == 'sl':
         a, b = (float(x) for x in arg.split('-')); ch = {'min_stop_loss': a, 'max_stop_loss': b}
         lab = ('الستوب', f'{v["min_stop_loss"]:g}-{v["max_stop_loss"]:g}%', f'{a:g}-{b:g}%')
+    elif kind == 'sn':
+        a = float(arg)
+        if a >= v['max_stop_loss']: return None
+        ch = {'min_stop_loss': a}; lab = ('أقل ستوب', f'{v["min_stop_loss"]:g}%', f'{a:g}%')
+    elif kind == 'sx':
+        b = float(arg)
+        if b <= v['min_stop_loss']: return None
+        ch = {'max_stop_loss': b}; lab = ('أعلى ستوب', f'{v["max_stop_loss"]:g}%', f'{b:g}%')
+    elif kind == 'iv':
+        m = INVALIDATION_MODES[int(arg)]; ch = {'prospective_invalidation': m}; lab = ('Target Rebound', v['prospective_invalidation'], m)
     elif kind == 'tf':
         tfs = [t for t in ALLOWED_TFS if (t in v['timeframes']) != (t == arg)]
         if not tfs: return None
@@ -2763,13 +2785,15 @@ def site_payload(p):
             'l': ('min_stop_loss', lambda x: x / 10), 'h': ('max_stop_loss', lambda x: x / 10),
             't': ('timeframes', lambda x: [t for i, t in enumerate(ALLOWED_TFS) if x >> i & 1]), 'p': ('patterns', lambda x: [n for i, n in enumerate(NAMES) if x >> i & 1]),
             'd': ('prospective_threshold', lambda x: TH_LIST[min(5, x)]), 'u': ('upgrade_alerts', lambda x: bool(x)), 'k': ('catchup_hours', lambda x: float(min(48, x))),
-            'a': ('apex_near_pct', lambda x: max(0.05, min(10, x / 100))), 'x': ('apex_stop_target', lambda x: max(1, min(7, x)))}
+            'a': ('apex_near_pct', lambda x: max(0.05, min(10, x / 100))), 'x': ('apex_stop_target', lambda x: max(1, min(7, x))),
+            'i': ('prospective_invalidation', lambda x: INVALIDATION_MODES[min(len(INVALIDATION_MODES) - 1, x)])}
     ch = {conv[k][0]: conv[k][1](n) for k, n in d.items() if k in conv}
     lo, hi = ch.get('min_stop_loss', v0['min_stop_loss']), ch.get('max_stop_loss', v0['max_stop_loss'])
     if ch.get('timeframes') == [] or ch.get('patterns') == [] or lo >= hi or hi > 50:
         return None, 'قيم غير صالحة'
     v = admin_values(); yn = lambda b: 'نعم' if b else 'لا'
-    L = {'channel_on': ('إرسال الإشارات', lambda x: 'يعمل' if x else 'متوقف'), 'min_strength': ('أقل قوة', lambda x: f'{x}/8'),
+    L = {'channel_on': ('إرسال الإشارات', lambda x: 'يعمل' if x else 'متوقف'), 'min_strength': ('أقل قوة لـ Entry 1', lambda x: f'{x}/8'),
+         'prospective_invalidation': ('Target Rebound', str),
          'minimum_rrr': ('أقل عائد/مخاطرة', str), 'min_stop_loss': ('أقل ستوب', lambda x: f'{x:g}%'), 'max_stop_loss': ('أعلى ستوب', lambda x: f'{x:g}%'),
          'timeframes': ('الفريمات', ' '.join), 'prospective_threshold': ('Threshold', lambda x: f'{x:g}'), 'upgrade_alerts': ('تنبيهات تغيّر القوة', yn),
          'catchup_hours': ('الإشارات الفائتة', lambda x: f'{x:g} س'), 'apex_near_pct': ('مسافة APEX', lambda x: f'{x:g}%'), 'apex_stop_target': ('توقف APEX', lambda x: f'T{x}')}
@@ -2982,7 +3006,7 @@ def run_bot(first=True):
         raise RuntimeError(f'The bot cannot post to the channel ({e}): make sure it is an ADMIN of the channel and CHAT_ID is right.')
     if first and SEND_TEST_MESSAGE_ON_START:
         tg_private(f'✅ بوت الهارمونيك V55 يعمل الآن\nالفريمات: {", ".join(TIMEFRAMES)} | عدد العملات: {len(ticks)}\n'
-                   f'الفلاتر: القوة {MIN_STRENGTH}+ | الستوب {MIN_STOP_LOSS:g}%–{MAX_STOP_LOSS:g}% | RRR {MINIMUM_RRR} | Threshold {PROSPECTIVE_THRESHOLD:g}')
+                   f'النماذج الاستباقية بأي قوة | Entry 1 للقوة {MIN_STRENGTH}+ ثم بدون متابعة | الستوب {MIN_STOP_LOSS:g}%–{MAX_STOP_LOSS:g}% | RRR {MINIMUM_RRR} | {PROSPECTIVE_INVALIDATION} | Threshold {PROSPECTIVE_THRESHOLD:g}')
     TRADING_READY = trading_startup_check()
     ensure_trader(state)
     ensure_monitor(state)

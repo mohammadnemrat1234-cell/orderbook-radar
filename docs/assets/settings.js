@@ -7,7 +7,8 @@ const { $, esc } = HS;
 const REPO = 'mohammadnemrat1234-cell/orderbook-radar', PATH = 'docs/settings.json';
 const API = `https://api.github.com/repos/${REPO}/contents/${PATH}`;
 const TK = 'hsi.ghtoken';
-const TFS = [['5m', '5 دقائق'], ['15m', '15 دقيقة'], ['30m', '30 دقيقة'], ['1h', 'ساعة'], ['2h', 'ساعتين'], ['4h', '4 ساعات']];
+const TFS = [['5m', '5 دقائق'], ['15m', '15 دقيقة'], ['30m', '30 دقيقة'], ['1h', 'ساعة'], ['2h', 'ساعتين'], ['4h', '4 ساعات'], ['1d', 'يوم']];
+const IV_L = ['Off', '1-Target Rebound', '2-Target Rebound', '3-Target Rebound', '4-Target Rebound'];
 const NAMES = ['Gartley', 'Bat', 'Alt Bat', 'Butterfly', 'Shark', 'Crab', 'Deep Crab', 'Lightning Bolt'];
 const tokenGet = () => { try { return localStorage.getItem(TK) || ''; } catch (e) { return ''; } };
 const tokenSet = v => { try { v ? localStorage.setItem(TK, v) : localStorage.removeItem(TK); } catch (e) {} };
@@ -45,9 +46,10 @@ function render() {
     <div class="sl" style="margin:12px 0 8px">الفريمات</div>
     <div class="pats">${TFS.map(([f, n]) => `<label class="chip"><input type="checkbox" data-tf="${f}"${(c.timeframes || ['1h']).includes(f) ? ' checked' : ''}><span>${n}</span></label>`).join('')}</div>
     <div class="sh" style="margin:6px 0 4px">كل فريم إضافي يزيد عمل البوت (مناسب لكولاب؛ على السيرفر يُفضّل الساعة فقط)</div>
-    ${row('أقل قوة للنموذج', 'من 8 (مؤشر صهيب V55) — 0 = كل القوى (تعليمات صهيب)', sel('min_strength', c.min_strength, [0, 1, 2, 3, 4, 5, 6, 7, 8].map(x => [x, x + " / 8"])))}
+    ${row('أقل قوة لرسالة Entry 1', 'النماذج الاستباقية تنزل بأي قوة؛ رسالة Entry 1 (اللي تنقلها لقناة VIP) فقط من هذه القوة وفوق', sel('min_strength', c.min_strength, [0, 1, 2, 3, 4, 5, 6, 7, 8].map(x => [x, x + " / 8"])))}
     ${row('أقل ستوب', '% من متوسط الدخول', num('min_stop_loss', c.min_stop_loss, 0.1, 0, 50, '%'))}
     ${row('أعلى ستوب', '% من متوسط الدخول', num('max_stop_loss', c.max_stop_loss, 0.1, 0.1, 50, '%'))}
+    ${row('Target Rebound', 'إلغاء النموذج قبل الدخول إذا ارتد السعر هذا العدد من الأهداف', sel('prospective_invalidation', c.prospective_invalidation || '3-Target Rebound', IV_L.map(x => [x, x])))}
     ${row('أقل عائد/مخاطرة', 'للهدف الأول', sel('minimum_rrr', c.minimum_rrr, [['All Ratios', 'أي نسبة'], ['1:1', '1 : 1'], ['1.5:1', '1.5 : 1'], ['2:1', '2 : 1'], ['2.5:1', '2.5 : 1'], ['3:1', '3 : 1']]))}
     ${row('Prospective Threshold', 'متى يظهر النموذج الاستباقي (1 = اختراق مستوى 1 من تصحيح BC)', sel('prospective_threshold', c.prospective_threshold, [[0.382, '0.382'], [0.5, '0.5'], [0.618, '0.618'], [0.886, '0.886'], [1, '1'], [1.13, '1.13']]))}
     ${row('تنبيهات تغيّر القوة', 'رد قصير ⬆️/⬇️ على رسالة القوة عند ارتفاع أو انخفاض مجموعها (رسالة القوة تُعدَّل دائماً)', sw('upgrade_alerts', c.upgrade_alerts !== false))}
@@ -55,9 +57,6 @@ function render() {
     <div class="sl" style="margin:12px 0 8px">النماذج المفعّلة</div>
     <div class="pats">${NAMES.map(n => `<label class="chip"><input type="checkbox" data-p="${esc(n)}"${(c.patterns || NAMES).includes(n) ? ' checked' : ''}><span>${esc(n)}</span></label>`).join('')}</div></div>
 
-  <div class="card"><div class="eyebrow">🔔 تنبيه APEX</div>
-    ${row('مسافة APEX فوق الدخول الأول', 'يُرسل حين يقترب السعر لهذه المسافة', num('apex_near_pct', c.apex_near_pct, 0.05, 0.05, 10, '%'))}
-    ${row('يتوقف عند الهدف', 'إذا وصل السعر هذا الهدف قبل الدخول', sel('apex_stop_target', c.apex_stop_target, [1, 2, 3, 4, 5, 6, 7].map(x => [x, 'T' + x])))}</div>
 
   <div class="card"><div class="eyebrow">💰 التداول الحقيقي (إن كانت مفاتيح باينانس مضافة للبوت)</div>
     ${row('فتح صفقات جديدة', 'إيقاف = لا صفقات جديدة؛ المفتوحة تبقى محمية بالستوب والأهداف', sw('trading_on', c.trading_on !== false))}
@@ -90,14 +89,14 @@ function collect() {
     channel_on: v('channel_on').checked, upgrade_alerts: v('upgrade_alerts').checked, trading_on: v('trading_on').checked,
     min_strength: parseInt(v('min_strength').value, 10), min_stop_loss: n('min_stop_loss'), max_stop_loss: n('max_stop_loss'),
     minimum_rrr: v('minimum_rrr').value, prospective_threshold: parseFloat(v('prospective_threshold').value),
-    catchup_hours: n('catchup_hours'), apex_near_pct: n('apex_near_pct'), apex_stop_target: parseInt(v('apex_stop_target').value, 10),
+    catchup_hours: n('catchup_hours'), prospective_invalidation: v('prospective_invalidation').value,
     trade_usdt: n('trade_usdt'), max_open_trades: Math.round(n('max_open_trades')),
     daily_max_loss_usdt: n('daily_max_loss_usdt'),
     timeframes: [...root.querySelectorAll('[data-tf]')].filter(x => x.checked).map(x => x.dataset.tf),
     patterns: [...root.querySelectorAll('[data-p]')].filter(x => x.checked).map(x => x.dataset.p),
   });
   const bad = [];
-  for (const k of ['min_stop_loss', 'max_stop_loss', 'catchup_hours', 'apex_near_pct', 'trade_usdt', 'max_open_trades', 'daily_max_loss_usdt'])
+  for (const k of ['min_stop_loss', 'max_stop_loss', 'catchup_hours', 'trade_usdt', 'max_open_trades', 'daily_max_loss_usdt'])
     if (!isFinite(out[k])) bad.push(k);
   if (out.min_stop_loss >= out.max_stop_loss) bad.push('أقل ستوب يجب أن يكون أصغر من أعلى ستوب');
   if (!out.timeframes.length) bad.push('اختر فريماً واحداً على الأقل');
@@ -116,7 +115,7 @@ function tgSave() {
   const F = [['c', 'channel_on', o => o.channel_on ? 1 : 0], ['m', 'min_strength', o => o.min_strength], ['r', 'minimum_rrr', o => Math.max(0, RRR_L.indexOf(o.minimum_rrr))],
     ['l', 'min_stop_loss', o => Math.round(o.min_stop_loss * 10)], ['h', 'max_stop_loss', o => Math.round(o.max_stop_loss * 10)],
     ['t', 'timeframes', o => mask(TF_L, o.timeframes)], ['p', 'patterns', o => mask(NAMES, o.patterns)], ['d', 'prospective_threshold', o => Math.max(0, TH_L.indexOf(+o.prospective_threshold))],
-    ['u', 'upgrade_alerts', o => o.upgrade_alerts ? 1 : 0], ['k', 'catchup_hours', o => Math.round(o.catchup_hours)], ['a', 'apex_near_pct', o => Math.round(o.apex_near_pct * 100)], ['x', 'apex_stop_target', o => o.apex_stop_target]];
+    ['u', 'upgrade_alerts', o => o.upgrade_alerts ? 1 : 0], ['k', 'catchup_hours', o => Math.round(o.catchup_hours)], ['a', 'apex_near_pct', o => Math.round(o.apex_near_pct * 100)], ['x', 'apex_stop_target', o => o.apex_stop_target], ['i', 'prospective_invalidation', o => Math.max(0, IV_L.indexOf(o.prospective_invalidation))]];
   const old = Object.assign({}, HS.BOT, HS.SET, cur);
   const p = 'set' + F.filter(([, k]) => !same(out[k], old[k])).map(([c, , fn]) => c + fn(out)).join('');   // send only what was changed
   if (p === 'set') { msg.textContent = 'ℹ️ لم تغيّر أي إعداد بعد.'; return; }

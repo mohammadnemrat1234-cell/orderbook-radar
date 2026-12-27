@@ -16,7 +16,7 @@ const SET = { apex_near_pct: 0.6, apex_stop_target: 4 };
 function applySettings(j) {
   if (!j) return;
   Object.assign(SET, j);
-  for (const k of ['prospective_threshold', 'min_strength', 'min_stop_loss', 'max_stop_loss', 'minimum_rrr']) if (j[k] != null) BOT[k] = j[k];
+  for (const k of ['prospective_threshold', 'min_strength', 'min_stop_loss', 'max_stop_loss', 'minimum_rrr', 'prospective_invalidation']) if (j[k] != null) BOT[k] = j[k];
   if (Array.isArray(j.patterns) && j.patterns.length) BOT.visible = j.patterns.slice();
 }
 async function loadSettings() {
