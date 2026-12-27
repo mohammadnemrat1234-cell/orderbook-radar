@@ -1986,7 +1986,7 @@ def publish_candidate(info, key, lv, state):
     log(f'SIGNAL sent: {info["sym"]} {info["tf"]} {info["name"]} strength {info["strength"]}/8' + (f' (missed, {info["late_min"]} min ago)' if info.get('late_min') else ''))
     with LOCK:
         state['sent'][key] = time.time(); state['sent_lv'][lv] = time.time()
-        info.update(state='armed', last_min=info['formed_close_ms'], near_min=None, created=time.time(), events=[])
+        info.update(state='armed', last_min=info['formed_close_ms'], near_min=None, created=time.time(), events=[], birth_strength=info['strength'])
         state['track'][key] = info
     save_state(state)                                 # saved at once: a restart must never re-send it
     log_track('signal', info)
@@ -2221,12 +2221,12 @@ def monitor_once(state):
                     # (the VIP channel's tracker takes over from that message).
                     if tr['state'] == 'intrade':
                         tr['apex_ref'] = tr.get('apex_msg')
-                        if tr.get('strength', 0) >= MIN_STRENGTH:
+                        if tr.get('birth_strength', tr.get('strength', 0)) >= MIN_STRENGTH:   # strength when the pattern appeared (backtest 2022-26: later upgrades lose)
                             tr['events'] = [e for e in tr['events'] if e[0] == 'e1']
                             tr['reason'] = f'Entry 1 sent (strength {tr.get("strength", 0)}/8) — no tracking after entry'
                         else:
                             tr['events'] = []
-                            tr['reason'] = f'entry reached with strength {tr.get("strength", 0)}/8 < {MIN_STRENGTH} — no Entry 1'
+                            tr['reason'] = f'entry reached, strength at birth {tr.get("birth_strength", tr.get("strength", 0))}/8 < {MIN_STRENGTH} — no Entry 1'
                         send_events(tr, state)
                         tr['state'] = 'done'; tr['frozen'] = True
                 else:
