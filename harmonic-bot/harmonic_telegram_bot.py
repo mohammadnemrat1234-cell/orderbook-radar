@@ -2765,7 +2765,7 @@ def admin_text(op=None):
             f'🎯 Threshold: {v["prospective_threshold"]:g}\n'
             f'📈 تنبيهات تغيّر القوة: {"نعم" if v["upgrade_alerts"] else "لا"}\n'
             f'⏪ البحث عن الإشارات الفائتة (عند التشغيل وبعد الحفظ): آخر {v["catchup_hours"]:g} ساعة\n'
-            + (('\n📝 تغييرات لم تُحفظ بعد:\n' + '\n'.join(f'• {k}: {a} ← {b}' for k, (a, b) in DRAFT_LAB.items()) + '\nاضغط ✅ حفظ الإعدادات لاعتمادها') if DRAFT_LAB else '')
+            + (('\n📝 تغييرات لم تُحفظ بعد:\n' + '\n'.join(f'• {k}: {a} ← {b}' for k, (a, b) in DRAFT_LAB.items()) + '\nاضغط ✅ حفظ الإعدادات لاعتمادها، أو ↩️ إلغاء ورجوع') if DRAFT_LAB else '')
             + ('\n\n✏️ آخر التعديلات:\n' + '\n'.join(PANEL['hist'][-3:]) if PANEL['hist'] else ''))
 
 def admin_kb(op=None):
@@ -2797,7 +2797,8 @@ def admin_kb(op=None):
     kb.append(H('📈 تنبيهات وإعادة تشغيل'))
     kb.append([{'text': ('✅ ' if v['upgrade_alerts'] else '⬜ ') + 'تنبيهات تغيّر القوة', 'callback_data': 's:ua'}])
     kb.append([{'text': ck(v['catchup_hours'] == h) + f'فائتة {h:g} س', 'callback_data': f's:cu:{h:g}'} for h in (0, 1, 3, 6)])
-    kb.append([{'text': '✅ حفظ الإعدادات', 'callback_data': 's:sv'}, {'text': '🌐 افتح الموقع', 'url': SITE_URL}])
+    kb.append([{'text': '✅ حفظ الإعدادات', 'callback_data': 's:sv'}, {'text': '↩️ إلغاء ورجوع', 'callback_data': 's:cx'}])
+    kb.append([{'text': '🌐 افتح الموقع', 'url': SITE_URL}])
     return {'inline_keyboard': kb}
 
 def gh_save_settings(changes, who):
@@ -2977,10 +2978,7 @@ def admin_loop(state):
         log(f'settings panel: {e}')
     while True:
         if not is_current(): return
-        if PANEL['open'] and time.time() - PANEL['at'] > 300 and state.get('panel_msg'):     # auto-hide after 5 idle minutes
-            PANEL['open'] = False; DRAFT.clear(); DRAFT_LAB.clear()          # unsaved changes are dropped
-            try: tg_api('editMessageText', {'chat_id': state['panel_chat'], 'message_id': state['panel_msg'], 'text': admin_text(), 'reply_markup': admin_kb()})
-            except Exception: pass
+        # Suhaib 29/12: no auto-hide — the panel stays open until '✅ حفظ الإعدادات' or '↩️ إلغاء ورجوع'
         try:
             ups = http_json(f'https://api.telegram.org/bot{BOT_TOKEN}/getUpdates?timeout=25&offset={off}&allowed_updates='
                             + urllib.parse.quote(json.dumps(['message', 'channel_post', 'callback_query'])), timeout=40).get('result', [])
@@ -3036,6 +3034,18 @@ def admin_loop(state):
                     if data == 's:nop':
                         tg_api('answerCallbackQuery', {'callback_query_id': q['id']}); continue
                     who = (frm.get('first_name', '') + ' ' + frm.get('last_name', '')).strip() or frm.get('username', '?')
+                    if data == 's:cx':                                  # discard the unsaved changes and go back
+                        had = bool(DRAFT_LAB); DRAFT.clear(); DRAFT_LAB.clear()
+                        tg_api('answerCallbackQuery', {'callback_query_id': q['id'], 'text': '↩️ تم إلغاء التغييرات' if had else ''})
+                        try:
+                            if priv: tg_api('deleteMessage', {'chat_id': chat_id, 'message_id': msg['message_id']})
+                            else:
+                                PANEL['open'] = False
+                                tg_api('editMessageText', {'chat_id': chat_id, 'message_id': msg['message_id'], 'text': admin_text(False), 'reply_markup': admin_kb(False)})
+                            if priv and state.get('panel_msg'):
+                                tg_api('editMessageText', {'chat_id': state['panel_chat'], 'message_id': state['panel_msg'], 'text': admin_text(), 'reply_markup': admin_kb()})
+                        except Exception: pass
+                        continue
                     if data == 's:sv':
                         lines = admin_save(state, who)
                         tg_api('answerCallbackQuery', {'callback_query_id': q['id'], 'text': '✅ تم اعتماد الإعدادات الجديدة' if lines else 'لا يوجد تغيير'})
