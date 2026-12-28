@@ -1970,6 +1970,10 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS, cyc=None, pr
         formed_ms = (int(cs[last].timestamp) + TF_MS[tf]) if upgraded else int(cs[r['formed_bar']].timestamp) + TF_MS[tf]
         p = alive.get(key)
         if p is None: continue
+        if late_min and p.hit and p.di is not None and now_ms - int(cs[p.di].timestamp) > ENTRY_STALE_MIN * 60_000:
+            with LOCK: state['sent'][key] = time.time()     # missed signal already entered long ago (stop / targets / running): not posted
+            log(f'missed signal skipped (entered {int((now_ms - int(cs[p.di].timestamp)) / 60000)} min ago): {sym} {tf} {r["name"]}')
+            continue
         items = [bool(ok) for _, ok in display_pattern(p, res.settings).strength_items]
         single = bool(r.get('single'))
         info = {'key': key, 'v50': True, 'sym': sym, 'tf': tf, 'tick': tick, 'name': r['name'], 'kind': r['kind'],
@@ -2734,12 +2738,17 @@ def admin_values():
             'prospective_threshold': PROSPECTIVE_THRESHOLD, 'upgrade_alerts': STRENGTH_ALERTS, 'apex_near_pct': APEX_NEAR_PCT,
             'apex_stop_target': APEX_STOP_TARGET, 'catchup_hours': CATCHUP_HOURS_ON_START, 'prospective_invalidation': PROSPECTIVE_INVALIDATION}
 
+DRAFT = {}; DRAFT_LAB = {}      # Suhaib 29/12: panel changes wait here until '✅ حفظ الإعدادات'
+RESCAN_REQ = [0.0]              # hours of missed signals to search again after a save (main loop picks it up)
+def admin_view():
+    v = admin_values(); v.update(DRAFT); return v
+
 def bolt_off():
     return 'Lightning Bolt' not in (VISIBLE_PATTERNS or NAMES)
 
 PANEL = {'open': False, 'at': 0, 'hist': []}
 def admin_text(op=None):
-    v = admin_values()
+    v = admin_view()
     if not (PANEL['open'] if op is None else op):
         return (f'⚙️ إعدادات القناة (للمشرفين) — Entry 1 للقوة {v["min_strength"]}+ · RRR {v["minimum_rrr"]} · الستوب {v["min_stop_loss"]:g}–{v["max_stop_loss"]:g}% · '
                 f'{" ".join(v["timeframes"])} · {"تعمل ✅" if v["channel_on"] else "متوقفة ⛔"}'
@@ -2755,13 +2764,14 @@ def admin_text(op=None):
             f'🧩 النماذج: {len(v["patterns"])}/8\n'
             f'🎯 Threshold: {v["prospective_threshold"]:g}\n'
             f'📈 تنبيهات تغيّر القوة: {"نعم" if v["upgrade_alerts"] else "لا"}\n'
-            f'⏪ الإشارات الفائتة عند التشغيل: آخر {v["catchup_hours"]:g} ساعات\n'
+            f'⏪ البحث عن الإشارات الفائتة (عند التشغيل وبعد الحفظ): آخر {v["catchup_hours"]:g} ساعة\n'
+            + (('\n📝 تغييرات لم تُحفظ بعد:\n' + '\n'.join(f'• {k}: {a} ← {b}' for k, (a, b) in DRAFT_LAB.items()) + '\nاضغط ✅ حفظ الإعدادات لاعتمادها') if DRAFT_LAB else '')
             + ('\n\n✏️ آخر التعديلات:\n' + '\n'.join(PANEL['hist'][-3:]) if PANEL['hist'] else ''))
 
 def admin_kb(op=None):
     if not (PANEL['open'] if op is None else op):
         return {'inline_keyboard': [[{'text': '⚙️ الإعدادات', 'callback_data': 's:op'}, {'text': '🌐 الموقع', 'url': SITE_URL}]]}
-    v = admin_values(); ck = lambda on: '✅ ' if on else ''
+    v = admin_view(); ck = lambda on: '✅ ' if on else ''
     H = lambda t: [{'text': f'━━ {t} ━━', 'callback_data': 's:nop'}]
     kb = [[{'text': ('⛔ أوقف إرسال الإشارات' if v['channel_on'] else '▶️ شغّل إرسال الإشارات'), 'callback_data': 's:ch'}]]
     kb.append(H('💪 أقل قوة لرسالة Entry 1'))
@@ -2787,7 +2797,7 @@ def admin_kb(op=None):
     kb.append(H('📈 تنبيهات وإعادة تشغيل'))
     kb.append([{'text': ('✅ ' if v['upgrade_alerts'] else '⬜ ') + 'تنبيهات تغيّر القوة', 'callback_data': 's:ua'}])
     kb.append([{'text': ck(v['catchup_hours'] == h) + f'فائتة {h:g} س', 'callback_data': f's:cu:{h:g}'} for h in (0, 1, 3, 6)])
-    kb.append([{'text': '🔼 إخفاء الإعدادات', 'callback_data': 's:cl'}, {'text': '🌐 افتح الموقع', 'url': SITE_URL}])
+    kb.append([{'text': '✅ حفظ الإعدادات', 'callback_data': 's:sv'}, {'text': '🌐 افتح الموقع', 'url': SITE_URL}])
     return {'inline_keyboard': kb}
 
 def gh_save_settings(changes, who):
@@ -2811,7 +2821,7 @@ def gh_save_settings(changes, who):
 
 def admin_apply(state, data, who):
     """data = callback payload. Returns (label, old, new) or None."""
-    v = admin_values(); kind, _, arg = data[2:].partition(':')
+    v = admin_view(); kind, _, arg = data[2:].partition(':')
     yn = lambda b: 'نعم' if b else 'لا'
     if kind == 'ch': ch = {'channel_on': not v['channel_on']}; lab = ('إرسال الإشارات', 'يعمل' if v['channel_on'] else 'متوقف', 'متوقف' if v['channel_on'] else 'يعمل')
     elif kind == 'ms': ch = {'min_strength': int(arg)}; lab = ('أقل قوة لـ Entry 1', f'{v["min_strength"]}/8', f'{arg}/8')
@@ -2844,16 +2854,24 @@ def admin_apply(state, data, who):
     elif kind == 'cu': ch = {'catchup_hours': float(arg)}; lab = ('الإشارات الفائتة', f'{v["catchup_hours"]:g} س', f'{arg} س')
     else: return None
     if lab[1] == lab[2]: return None
-    with LOCK:
-        OVERRIDES.update(ch); state['overrides'] = dict(OVERRIDES)
-    save_state(state)
-    refresh_remote_settings(force=True)                 # applies at once (overrides win over the website file)
-    if gh_save_settings(ch, who):
-        with LOCK:
-            for k in ch: OVERRIDES.pop(k, None)
-            state['overrides'] = dict(OVERRIDES)
-        save_state(state)
+    # Suhaib 29/12: nothing is applied yet — it waits in the draft until '✅ حفظ الإعدادات'
+    base = admin_values()
+    DRAFT.update(ch)
+    for k in list(DRAFT):
+        if DRAFT[k] == base.get(k) or (isinstance(DRAFT[k], list) and set(DRAFT[k]) == set(base.get(k) or [])): DRAFT.pop(k)
+    first_old = DRAFT_LAB.get(lab[0], (lab[1], None))[0]
+    if first_old == lab[2]: DRAFT_LAB.pop(lab[0], None)
+    else: DRAFT_LAB[lab[0]] = (first_old, lab[2])
     return lab
+
+def admin_save(state, who):
+    """'✅ حفظ الإعدادات': apply every draft change at once, then search the missed-signal window again."""
+    ch, labs = dict(DRAFT), dict(DRAFT_LAB)
+    DRAFT.clear(); DRAFT_LAB.clear()
+    if not ch: return []
+    apply_changes(state, ch, who)
+    if CATCHUP_HOURS_ON_START > 0: RESCAN_REQ[0] = CATCHUP_HOURS_ON_START
+    return [f'{k}: كان {a} ← صار {b}' for k, (a, b) in labs.items()]
 
 RRR_LIST = ('All Ratios', '1:1', '1.5:1', '2:1', '2.5:1', '3:1')
 TH_LIST = (0.382, 0.5, 0.618, 0.886, 1.0, 1.13)
@@ -2960,7 +2978,7 @@ def admin_loop(state):
     while True:
         if not is_current(): return
         if PANEL['open'] and time.time() - PANEL['at'] > 300 and state.get('panel_msg'):     # auto-hide after 5 idle minutes
-            PANEL['open'] = False
+            PANEL['open'] = False; DRAFT.clear(); DRAFT_LAB.clear()          # unsaved changes are dropped
             try: tg_api('editMessageText', {'chat_id': state['panel_chat'], 'message_id': state['panel_msg'], 'text': admin_text(), 'reply_markup': admin_kb()})
             except Exception: pass
         try:
@@ -3018,6 +3036,24 @@ def admin_loop(state):
                     if data == 's:nop':
                         tg_api('answerCallbackQuery', {'callback_query_id': q['id']}); continue
                     who = (frm.get('first_name', '') + ' ' + frm.get('last_name', '')).strip() or frm.get('username', '?')
+                    if data == 's:sv':
+                        lines = admin_save(state, who)
+                        tg_api('answerCallbackQuery', {'callback_query_id': q['id'], 'text': '✅ تم اعتماد الإعدادات الجديدة' if lines else 'لا يوجد تغيير'})
+                        if not priv: PANEL['open'] = False
+                        done = ('✅ تم اعتماد الإعدادات الجديدة\n\n' + '\n'.join('• ' + l for l in lines)) if lines else 'ℹ️ لا يوجد أي تغيير — الإعدادات كما هي.'
+                        try:
+                            if priv: tg_api('editMessageText', {'chat_id': chat_id, 'message_id': msg['message_id'], 'text': done})
+                            else: tg_api('editMessageText', {'chat_id': chat_id, 'message_id': msg['message_id'], 'text': done + '\n\n' + admin_text(False), 'reply_markup': admin_kb(False)})
+                            if priv and state.get('panel_msg'):
+                                tg_api('editMessageText', {'chat_id': state['panel_chat'], 'message_id': state['panel_msg'], 'text': admin_text(), 'reply_markup': admin_kb()})
+                        except Exception: pass
+                        if lines:
+                            stamp = f'({t3(int(time.time() * 1000)):%m-%d %H:%M})'
+                            PANEL['hist'] = (PANEL['hist'] + [f'{who}: {l} {stamp}' for l in lines])[-10:]; state['panel_hist'] = PANEL['hist']
+                            note = settings_notice(state, who, 'بوت الإعدادات (الخاص)' if priv else 'لوحة الإعدادات بالقناة', lines)
+                            if not priv: tg_private(note)
+                            log(f'ADMIN SAVE {who}: ' + ' | '.join(lines))
+                        continue
                     if priv and data == 's:cl':
                         tg_api('answerCallbackQuery', {'callback_query_id': q['id']})
                         try: tg_api('deleteMessage', {'chat_id': chat_id, 'message_id': msg['message_id']})
@@ -3028,19 +3064,10 @@ def admin_loop(state):
                         lab = None
                         if not priv: PANEL['open'] = data == 's:op'
                     else: lab = None if data == 's:rf' else admin_apply(state, data, who)
-                    if lab:
-                        PANEL['hist'] = (PANEL['hist'] + [f'{who}: {lab[0]} {lab[1]} ← {lab[2]} ({t3(int(time.time() * 1000)):%m-%d %H:%M})'])[-10:]
-                        state['panel_hist'] = PANEL['hist']
-                    tg_api('answerCallbackQuery', {'callback_query_id': q['id'], 'text': (f'تم ✅ {lab[0]}: {lab[2]}' if lab else '')})
+                    tg_api('answerCallbackQuery', {'callback_query_id': q['id'], 'text': (f'📝 {lab[0]}: {lab[2]} — اضغط ✅ حفظ الإعدادات' if lab else '')})
                     try: tg_api('editMessageText', {'chat_id': chat_id, 'message_id': msg['message_id'], 'text': admin_text(True if priv else None), 'reply_markup': admin_kb(True if priv else None)})
                     except Exception: pass
-                    if lab and priv and state.get('panel_msg'):      # keep the channel's pinned summary in step
-                        try: tg_api('editMessageText', {'chat_id': state['panel_chat'], 'message_id': state['panel_msg'], 'text': admin_text(), 'reply_markup': admin_kb()})
-                        except Exception: pass
-                    if lab:
-                        log(f'ADMIN {who}: {lab[0]} {lab[1]} -> {lab[2]}')
-                        note = settings_notice(state, who, 'بوت الإعدادات (الخاص)' if priv else 'لوحة الإعدادات بالقناة', [f'{lab[0]}: كان {lab[1]} ← صار {lab[2]}'])
-                        if not priv: tg_private(note)
+                    if lab: log(f'ADMIN draft {who}: {lab[0]} {lab[1]} -> {lab[2]}')
             except Exception as e:
                 log(f'admin update error: {e!r}')
         if ups: save_state(state)
@@ -3118,6 +3145,11 @@ def run_bot(first=True):
             wake = (now_ms // step + 1) * step + 4000
             while time.time() * 1000 < wake:
                 ensure_monitor(state); ensure_trader(state); ensure_admin(state)
+                if RESCAN_REQ[0] > 0:                          # settings saved: search the missed-signal window again
+                    h = RESCAN_REQ[0]; RESCAN_REQ[0] = 0
+                    log(f'Settings saved: searching missed signals of the last {h:g} h')
+                    try: run_cycle(TIMEFRAMES, ticks, state, catchup_hours=h)
+                    except Exception as e: log(f'rescan error: {e!r}')
                 time.sleep(max(1, min(30, (wake - time.time() * 1000) / 1000)))
             continue
         if time.time() - last_info > 12 * 3600:

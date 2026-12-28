@@ -24,7 +24,7 @@
   "upgrade_alerts": true,
   "apex_near_pct": 0.6,
   "apex_stop_target": 4,
-  "catchup_hours": 3,
+  "catchup_hours": 0,
   "trading_on": true,
   "trade_usdt": 50,
   "max_open_trades": 3,
