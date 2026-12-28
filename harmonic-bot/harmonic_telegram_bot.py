@@ -24,6 +24,10 @@ from dataclasses import dataclass, field, replace, asdict
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Optional
+try:
+    import numpy as _np
+except Exception:
+    _np = None
 
 NAMES = ('Gartley', 'Bat', 'Alt Bat', 'Butterfly', 'Shark', 'Crab', 'Deep Crab', 'Lightning Bolt')
 B_LO = (.588,.382,.352,.755,.382,.382,.886)
@@ -686,7 +690,7 @@ class Engine:
         self.bearish=bearish; self.cfg=cfg
         self.original=list(candles)[-cfg.calculated_bars:]
         self.candles=[SimpleNamespace(timestamp=c.timestamp,open=-c.open,high=-c.low,low=-c.high,close=-c.close,volume=c.volume,closed=c.closed) for c in self.original] if bearish else self.original
-        self.h=[c.high for c in self.candles]; self.l=[c.low for c in self.candles]
+        self.h=[c.high for c in self.candles]; self.l=[c.low for c in self.candles]; self._la=None
         self.v=[c.volume for c in self.candles]; cl=[c.close for c in self.candles]
         self.rsi=_rsi(cl,cfg.rsi_length)
         m=[a-b for a,b in zip(_ema(cl,cfg.macd_fast),_ema(cl,cfg.macd_slow))]; sig=_ema(m,cfg.macd_signal)
@@ -711,10 +715,19 @@ class Engine:
     def trend_between(self,e1,sl,d,i):
         cutoff=min(d,i); n=self.cfg.minor; start=max(0,cutoff-self.cfg.lookback)
         if cutoff not in self.trend_cache:
-            pivots=[j for j in range(start+n,cutoff-n+1) if _pivot(self.l,j,n,n,False)]
+            pc=self.__dict__.setdefault('_pv',{})        # a pivot low at j depends only on l[j-n..j+n]: computed once per bar
+            pivots=[]
+            for j in range(start+n,cutoff-n+1):
+                q=pc.get((j,n))
+                if q is None: q=pc[(j,n)]=_pivot(self.l,j,n,n,False)
+                if q: pivots.append(j)
             lines=[]
             for ai,j in enumerate(pivots[:-1]):
-                v=self.l[j]; m=min(((self.l[k]-v)/(k-j) for k in range(j+1,cutoff)),default=math.inf)
+                v=self.l[j]
+                if _np is not None and cutoff-j>2:      # same IEEE subtraction/division element by element, only faster (Mohammad 28/12: scan delay)
+                    if self._la is None or len(self._la)!=len(self.l): self._la=_np.asarray(self.l,dtype=_np.float64)
+                    m=float(((self._la[j+1:cutoff]-v)/_np.arange(1,cutoff-j,dtype=_np.float64)).min())
+                else: m=min(((self.l[k]-v)/(k-j) for k in range(j+1,cutoff)),default=math.inf)
                 if m<=0: continue
                 for k in pivots[ai+1:]:
                     slope=(self.l[k]-v)/(k-j)
@@ -1892,11 +1905,11 @@ def publish_signal(info, state):
     info['det_msg'] = det if det and det > 0 else None
     return True
 
-def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS, cyc=None):
+def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS, cyc=None, pre=None):
     candles = closed_candles(sym, tf, now_ms)
     if len(candles) < 100: return 0
     cfg = make_settings(tick)
-    res = scan(candles, cfg)
+    res = pre if pre is not None and pre.candles and pre.candles[-1].timestamp == candles[-1].timestamp else scan(candles, cfg)
     cs = res.candles; last = len(cs) - 1
     alive = {}
     for p in res.active:
@@ -1999,6 +2012,28 @@ def _safe_fetch(sym, tf, now_ms):
     try: closed_candles(sym, tf, now_ms)
     except Exception as e: log(f'{sym} {tf}: fetch error {e}')
 
+def _scan_only(job):
+    """Runs in a forked worker process: the indicator only (candles are already in memory), no network, no messages."""
+    sym, tf, tick, now_ms = job
+    try:
+        c = closed_candles(sym, tf, now_ms)
+        return scan(c, make_settings(tick)) if len(c) >= 100 else None
+    except Exception: return None
+
+def _prescan(tf, ticks, now_ms):
+    """Mohammad 28/12 (APEX sent ~8 min late): the indicator runs on all CPU cores in parallel; results come back in
+    coin order, so each coin is published as soon as its turn comes. Any problem -> None (plain one-by-one scan)."""
+    n = os.cpu_count() or 1
+    if n < 2: return None
+    try:
+        import multiprocessing as mp
+        ctx = mp.get_context('fork')
+        pool = ctx.Pool(min(n, 4))
+        it = pool.imap(_scan_only, [(s, tf, t, now_ms) for s, t in ticks.items()], chunksize=1)
+        return pool, it
+    except Exception as e:
+        log(f'parallel scan not available ({e!r}) — scanning one by one'); return None
+
 TF_ORDER = ['1d', '4h', '2h', '1h', '30m', '15m', '5m']     # bigger timeframe first: it wins a same-pattern duplicate
 
 def run_cycle(tfs, ticks, state, catchup_hours=0, bars=None):
@@ -2013,12 +2048,24 @@ def run_cycle(tfs, ticks, state, catchup_hours=0, bars=None):
     for tf in sorted(tfs, key=lambda x: TF_ORDER.index(x) if x in TF_ORDER else 99):
         with ThreadPoolExecutor(4) as ex:
             list(ex.map(lambda s: _safe_fetch(s, tf, now_ms), list(ticks)))
+        t0 = time.time(); par = _prescan(tf, ticks, now_ms)
         for sym, tick in ticks.items():
             cb = max(CATCHUP_BARS, int(round(catchup_hours * 3_600_000 / TF_MS[tf]))) if catchup_hours else CATCHUP_BARS
             if bars and bars.get(tf): cb = max(cb, bars[tf])     # candles skipped while a long cycle was running
-            try: total += scan_symbol(sym, tf, tick, now_ms, state, cb, cyc)
+            pre = None
+            if par:
+                try: pre = par[1].next(timeout=120)
+                except Exception as e:
+                    log(f'parallel scan stopped ({e!r}) — continuing one by one')
+                    try: par[0].terminate()
+                    except Exception: pass
+                    par = None
+            try: total += scan_symbol(sym, tf, tick, now_ms, state, cb, cyc, pre)
             except Exception as e: log(f'{sym} {tf}: error {e!r}')
-        log(f'{tf}: scanned {len(ticks)} coins, signals this cycle: {total}')
+        if par:
+            try: par[0].close(); par[0].join()
+            except Exception: pass
+        log(f'{tf}: scanned {len(ticks)} coins in {time.time() - t0:.0f}s, signals this cycle: {total}')
     # Suhaib's rule: a Lightning Bolt that appears at the same time, on the same coin, as another pattern
     # (any timeframe, any strength) is dropped; only the other pattern is sent.
     for info, key, lv in cyc['bolts']:
