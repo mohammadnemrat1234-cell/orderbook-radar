@@ -1368,6 +1368,7 @@ APEX_STOP_TARGET = 4                 # no more APEX once price reaches T4 before
 CALCULATED_BARS, LOOKBACK = 800, 400   # Historical Calculation / Historical Search (Suhaib, 21-12-2026)
 GMT3 = timezone(timedelta(hours=3))  # every time in the channel is GMT+3
 POLL_SEC = 15                        # live price check interval
+ENTRY_STALE_MIN = 15                 # Entry 1 only if price reached ENTRY 1 at most this many minutes before the APEX was sent
 MAX_TRACK_DAYS = 30                  # a pattern that never fills is dropped silently after this (open trades never)
 SEND_TEST_MESSAGE_ON_START = True    # 'bot started' notice — in your PRIVATE chat only, never in the channel
 CATCHUP_BARS = 1                     # normal hourly run: only patterns formed on the candle that just closed
@@ -1955,7 +1956,8 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS, cyc=None, pr
         key = alert_key(sym, tf, r['direction'], r['name'], r['x_time'], r['a_time'], r['b_time'], r['c_time'])
         curq.append(key)
         fresh = r['formed_bar'] >= last - (catchup - 1)
-        upgraded = (not fresh) and prevq is not None and key not in prevq     # met the filters only now
+        upgraded = False   # Suhaib 28/12: APEX only when the pattern appears. Old patterns that pass the filters later
+                           # (a settings change, a restart with new settings) are never posted — that sent a 22-hour-old POWR.
         if not (fresh or upgraded) or not CHANNEL_ON: continue
         lv = level_key(sym, r['name'], r['e1'], r['e2'])
         with LOCK:
@@ -2001,7 +2003,8 @@ def publish_candidate(info, key, lv, state):
     log(f'SIGNAL sent: {info["sym"]} {info["tf"]} {info["name"]} strength {info["strength"]}/8' + (f' (missed, {info["late_min"]} min ago)' if info.get('late_min') else ''))
     with LOCK:
         state['sent'][key] = time.time(); state['sent_lv'][lv] = time.time()
-        info.update(state='armed', last_min=info['formed_close_ms'], near_min=None, created=time.time(), events=[], birth_strength=info['strength'])
+        info.update(state='armed', last_min=info['formed_close_ms'], near_min=None, created=time.time(), events=[], birth_strength=info['strength'],
+                    apex_sent_ms=int(time.time() * 1000))
         state['track'][key] = info
     save_state(state)                                 # saved at once: a restart must never re-send it
     log_track('signal', info)
@@ -2270,7 +2273,11 @@ def monitor_once(state):
                     # (the VIP channel's tracker takes over from that message).
                     if tr['state'] == 'intrade':
                         tr['apex_ref'] = tr.get('apex_msg')
-                        if tr.get('birth_strength', tr.get('strength', 0)) >= MIN_STRENGTH:   # strength when the pattern appeared (backtest 2022-26: later upgrades lose)
+                        stale = tr['e1_min'] < tr.get('apex_sent_ms', tr['e1_min']) - ENTRY_STALE_MIN * 60_000
+                        if stale:     # price reached ENTRY 1 long before the APEX went out (missed signal): no Entry 1 (POWR 28/12)
+                            tr['events'] = []
+                            tr['reason'] = f'entry was reached {round((tr["apex_sent_ms"] - tr["e1_min"]) / 60000)} min before the APEX was sent — no Entry 1'
+                        elif tr.get('birth_strength', tr.get('strength', 0)) >= MIN_STRENGTH:   # strength when the pattern appeared (backtest 2022-26: later upgrades lose)
                             tr['events'] = [e for e in tr['events'] if e[0] == 'e1']
                             tr['reason'] = f'Entry 1 sent (strength {tr.get("strength", 0)}/8) — no tracking after entry'
                         else:
@@ -2467,6 +2474,7 @@ def trader_on_signal(info, state):
     """Called once for every new bullish signal that was posted to the channel."""
     if not (TRADING and TRADING_READY) or info['dir'] != 'Bullish': return
     if info.get('strength', 0) < MIN_STRENGTH: return          # only VIP-grade patterns are traded (Suhaib 28/12)
+    if (info.get('late_min') or 0) > ENTRY_STALE_MIN: return    # a missed (old) signal is never traded
     if not TRADING_ON: tg_private(f'⏸ {info["sym"]}: إشارة جديدة لكن التداول موقوف من الموقع — لم يتم الدخول'); return
     sym = info['sym']
     if info.get('single'):
