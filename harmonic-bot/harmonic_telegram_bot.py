@@ -1367,7 +1367,9 @@ APEX_NEAR_PCT = 0.6                  # near-entry APEX zone: ENTRY 1 < price <= 
 APEX_STOP_TARGET = 4                 # no more APEX once price reaches T4 before entry
 CALCULATED_BARS, LOOKBACK = 800, 400   # Historical Calculation / Historical Search (Suhaib, 21-12-2026)
 GMT3 = timezone(timedelta(hours=3))  # every time in the channel is GMT+3
-POLL_SEC = 15                        # live price check interval
+POLL_SEC = 5                         # live price check interval: ONE request for all coins' prices (Suhaib 29/12)
+NEAR_ENTRY_PCT = 0.5                 # a pattern whose price is within this % of ENTRY 1 (or below it) is checked at once
+VIP_CHECK_SEC, LOW_CHECK_SEC = 60, 120   # otherwise: strength >= MIN_STRENGTH every minute, the rest every 2 minutes
 ENTRY_STALE_MIN = 15                 # Entry 1 only if price reached ENTRY 1 at most this many minutes before the APEX was sent
 MAX_TRACK_DAYS = 30                  # a pattern that never fills is dropped silently after this (open trades never)
 SEND_TEST_MESSAGE_ON_START = True    # 'bot started' notice — in your PRIVATE chat only, never in the channel
@@ -2244,12 +2246,34 @@ def send_events(tr, state):
         if kind in ('trail', 'all', 'loss', 'even'): result_record(state, tr)
     tr['events'] = []
 
+def _all_prices():
+    """Every coin's last price in ONE Binance request (weight 4)."""
+    try: return {d['symbol']: float(d['price']) for d in binance('/api/v3/ticker/price', {})}
+    except Exception as e: log(f'prices: {e}'); return {}
+
+def _due(tr, px, now):
+    """Suhaib 29/12: Entry 1 as soon as price touches ENTRY 1. Patterns near or below ENTRY 1 are read at once (1-minute
+    candles = exact touch minute); the others less often. VIP-grade patterns (strength >= MIN_STRENGTH) first."""
+    if tr['state'] == 'intrade': return True
+    vip = tr.get('birth_strength', tr.get('strength', 0)) >= MIN_STRENGTH
+    last = tr.get('chk', 0)
+    lvl = tr['e1']
+    b = tr.get('bolt')
+    if b and b.get('e1e') is not None: lvl = max(lvl, b['e1e'])
+    if px is not None and px <= lvl * (1 + NEAR_ENTRY_PCT / 100): return True
+    return now - last >= (VIP_CHECK_SEC if vip else LOW_CHECK_SEC)
+
 def monitor_once(state):
     with LOCK:
         live = {k: json.loads(json.dumps(v)) for k, v in state['track'].items() if v['state'] != 'done'}
     if not live: return
     changed = False
-    for k, tr in live.items():
+    prices = _all_prices(); now_s = time.time()
+    order = sorted(live, key=lambda k: -(live[k].get('birth_strength', live[k].get('strength', 0)) >= MIN_STRENGTH))   # VIP-grade first
+    for k in order:
+        tr = live[k]
+        if not _due(tr, prices.get(tr['sym']), now_s): continue
+        tr['chk'] = now_s
         try:
             legacy_fix(tr); tr.setdefault('events', [])
             if bolt_off() and (tr.get('kind') == 7 or tr.get('name') == 'Lightning Bolt'):
