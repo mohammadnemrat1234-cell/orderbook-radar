@@ -1916,12 +1916,14 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS, cyc=None):
             with LOCK: tr['items'] = items; tr['strength'] = new
             # Suhaib (21/12): a reply with the change, AND the details message it replies to is edited to the new strength
             if STRENGTH_ALERTS and prev_items is not None:
-                if new > old: head = ['⬆️ Pattern Strength Increased:', f'👉 {old}/8 → {new}/8']
-                elif new < old: head = ['⬇️ Pattern Strength Decreased:', f'👉 {old}/8 → {new}/8']
-                else: head = ['🔄 Pattern Strength Updated:', f'👉 {new}/8']
+                # Suhaib 28/12: the message starts with the pattern name — '⬆️ Gartley 🌀 Pattern Strength Increased:'
+                pn = pname(tr['name'])
+                if new > old: head = [f'⬆️ {pn} Pattern Strength Increased:', f'👉 {old}/8 → {new}/8']
+                elif new < old: head = [f'⬇️ {pn} Pattern Strength Decreased:', f'👉 {old}/8 → {new}/8']
+                else: head = [f'🔄 {pn} Pattern Strength Updated:', f'👉 {new}/8']
                 chg = [f'{"✅" if b else "❌"} {n}' for a, b, n in zip(prev_items, items, STRENGTH_NAMES) if a != b]
                 ev_ms = int(cs[last].timestamp) + TF_MS[tf]
-                tg_send('\n'.join(head + [f'#{sym[:-4]}/USDT | {tf} | {pname(tr["name"])} Pattern', ''] + chg + ['', time_line(ev_ms)]),
+                tg_send('\n'.join(head + [f'#{sym[:-4]}/USDT | {tf}', ''] + chg + ['', time_line(ev_ms)]),
                         reply_to=tr['det_msg'], dedupe=False)
             if prev_items is not None:
                 try: tg_edit(tr['det_msg'], details_text(tr), buttons_for(tr))
