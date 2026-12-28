@@ -1970,16 +1970,20 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS, cyc=None, pr
         formed_ms = (int(cs[last].timestamp) + TF_MS[tf]) if upgraded else int(cs[r['formed_bar']].timestamp) + TF_MS[tf]
         p = alive.get(key)
         if p is None: continue
-        if late_min and p.hit and p.di is not None and now_ms - int(cs[p.di].timestamp) > ENTRY_STALE_MIN * 60_000:
-            with LOCK: state['sent'][key] = time.time()     # missed signal already entered long ago (stop / targets / running): not posted
-            log(f'missed signal skipped (entered {int((now_ms - int(cs[p.di].timestamp)) / 60000)} min ago): {sym} {tf} {r["name"]}')
+        # Suhaib 29/12 — missed signals (start-up / after a settings save), whatever their age:
+        #   price still above ENTRY 1 -> the APEX only (Entry 1 later, when price touches it);
+        #   price took ENTRY 1 (even ENTRY 2, or bounced) but no target yet and no stop -> APEX + Entry 1 (if the strength qualifies);
+        #   a target already hit -> not posted (a stopped pattern is closed by the indicator and never reaches here).
+        if late_min and p.hit and p.best_tp > 0:
+            with LOCK: state['sent'][key] = time.time()
+            log(f'missed signal skipped (already reached T{p.best_tp}): {sym} {tf} {r["name"]}')
             continue
         items = [bool(ok) for _, ok in display_pattern(p, res.settings).strength_items]
         single = bool(r.get('single'))
         info = {'key': key, 'v50': True, 'sym': sym, 'tf': tf, 'tick': tick, 'name': r['name'], 'kind': r['kind'],
                 'strength': sum(items), 'items': items, 'dir': 'Bullish', 'single': single,
                 'e1': r['e1'], 'e2': r['e1'] if single else r['e2'], 'sl': r['sl'], 'targets': list(r['targets']),
-                'b': r['b'], 'c': r['c'], 'formed_close_ms': formed_ms, 'late_min': late_min,
+                'b': r['b'], 'c': r['c'], 'formed_close_ms': formed_ms, 'late_min': late_min, 'missed_ok': bool(late_min),
                 'x': r['x'], 'a': r['a'], 'x_time': r['x_time'], 'a_time': r['a_time'], 'b_time': r['b_time'], 'c_time': r['c_time']}
         if r['kind'] == 7 and r.get('fixed_d') is not None:
             t0, tfm = int(cs[last].timestamp), TF_MS[tf]
@@ -2301,7 +2305,7 @@ def monitor_once(state):
                     # (the VIP channel's tracker takes over from that message).
                     if tr['state'] == 'intrade':
                         tr['apex_ref'] = tr.get('apex_msg')
-                        stale = tr['e1_min'] < tr.get('apex_sent_ms', tr['e1_min']) - ENTRY_STALE_MIN * 60_000
+                        stale = not tr.get('missed_ok') and tr['e1_min'] < tr.get('apex_sent_ms', tr['e1_min']) - ENTRY_STALE_MIN * 60_000
                         if stale:     # price reached ENTRY 1 long before the APEX went out (missed signal): no Entry 1 (POWR 28/12)
                             tr['events'] = []
                             tr['reason'] = f'entry was reached {round((tr["apex_sent_ms"] - tr["e1_min"]) / 60000)} min before the APEX was sent — no Entry 1'
