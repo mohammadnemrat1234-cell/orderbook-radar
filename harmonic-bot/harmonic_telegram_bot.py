@@ -1945,7 +1945,7 @@ def scan_symbol(sym, tf, tick, now_ms, state, catchup=CATCHUP_BARS, cyc=None, pr
                 chg = [f'{"✅" if b else "❌"} {n}' for a, b, n in zip(prev_items, items, STRENGTH_NAMES) if a != b]
                 ev_ms = int(cs[last].timestamp) + TF_MS[tf]
                 tg_send('\n'.join(head + [f'#{sym[:-4]}/USDT | {tf}', ''] + chg + ['', time_line(ev_ms)]),
-                        reply_to=tr['det_msg'], dedupe=False)
+                        buttons_for(tr), reply_to=tr['det_msg'], dedupe=False)     # Suhaib 29/12: same link buttons as the details message
             if prev_items is not None:
                 try: tg_edit(tr['det_msg'], details_text(tr), buttons_for(tr))
                 except Exception as e: log(f'details edit {sym}: {e}')
