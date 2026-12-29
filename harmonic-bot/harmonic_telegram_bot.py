@@ -2365,14 +2365,17 @@ def monitor_loop(state):
 #  never sells more than the bot itself bought (your other coins are untouched).
 # =====================================================================
 import hmac, hashlib
+TF_MS_BOT = {'5m': 300_000, '15m': 900_000, '30m': 1_800_000, '1h': 3_600_000, '2h': 7_200_000, '4h': 14_400_000, '1d': 86_400_000}
 
 BINANCE_KEY = os.environ.get('BINANCE_KEY', '').strip()
 BINANCE_SECRET = os.environ.get('BINANCE_SECRET', '').strip()
 TRADE_TESTNET = os.environ.get('BINANCE_TESTNET', '0') == '1'   # 1 = Binance Spot Testnet (fake money)
 TRADE_USDT = float(os.environ.get('TRADE_USDT', '50'))           # USDT per signal
+TRADE_PCT = float(os.environ.get('TRADE_PCT', '10'))           # Mohammad 29/12: each trade = this % of the capital (USDT + the bot's open trades); 0 = fixed TRADE_USDT
+SAFETY_GAP = 4.0     # the stop is a CANDLE CLOSE below SL (checked by the bot, like the backtest); Binance only holds a safety stop this % under SL, for when the bot is offline
 TRADE_E1_T1 = True   # Mohammad 29/12 (backtest 2022-26 out-of-sample): all of TRADE_USDT at ENTRY 1 only, everything sold at T1 or at the
                      # stop — no ENTRY 2, no trailing, no break-even. False = the old plan (half E1 / half E2, T1+T7, trailing).
-MAX_OPEN_TRADES = int(os.environ.get('MAX_OPEN_TRADES', '3'))
+MAX_OPEN_TRADES = int(os.environ.get('MAX_OPEN_TRADES', '10'))
 DAILY_MAX_LOSS_USDT = float(os.environ.get('DAILY_MAX_LOSS_USDT', '15'))  # stop opening new trades for the day after this loss
 TRADE_CHAT_ID = os.environ.get('TRADE_CHAT_ID', '')               # your private chat with the bot ('' = auto-detect after /start)
 TRADE_POLL_SEC = 20
@@ -2534,17 +2537,23 @@ def trader_on_signal(info, state):
             tg_private(f'ℹ️ {sym}: السعر الحالي ({price:g}) خارج منطقة الصفقة — تم التجاهل'); return
         acc = bapi('GET', '/api/v3/account', {'omitZeroBalances': 'true'})
         usdt = next((float(b['free']) for b in acc['balances'] if b['asset'] == 'USDT'), 0.0)
-        if usdt < TRADE_USDT: tg_private(f'⚠️ {sym}: رصيد USDT ({usdt:.2f}) أقل من {TRADE_USDT:g}$ — لم يتم الدخول'); return
+        size = TRADE_USDT
+        if TRADE_PCT > 0:                                               # 10% of the capital: free+locked USDT + what the bot's open trades cost
+            tot = next((float(b['free']) + float(b['locked']) for b in acc['balances'] if b['asset'] == 'USDT'), 0.0)
+            with LOCK: inv = sum(t0.get('cost', 0.0) for t0 in state.get('trades', {}).values() if t0['state'] == 'open')
+            size = round((tot + inv) * TRADE_PCT / 100, 2)
+        if usdt < size: tg_private(f'⚠️ {sym}: رصيد USDT ({usdt:.2f}) أقل من {size:g}$ — لم يتم الدخول'); return
         t = {'key': info['key'], 'sym': sym, 'name': info['name'], 'e1': info['e1'], 'e2': info['e2'], 'sl': info['sl'],
              'targets': list(info['targets']), 'opened': int(time.time() * 1000), 'state': 'pending',
              'entries': {}, 'order_ids': [], 'oco': [], 'best_tp': 0, 'recovery': False, 'filled_any': False,
-             'last_min': int(time.time() * 1000) - 60_000, 'plan_sig': None, 'mode': 'e1t1' if TRADE_E1_T1 else 'v26'}
+             'last_min': int(time.time() * 1000) - 60_000, 'plan_sig': None, 'mode': 'e1t1' if TRADE_E1_T1 else 'v26',
+             'tf': info.get('tf', '1h'), 'size': size, 'cost': 0.0}
         try:
-            legs = (('e1', info['e1'], TRADE_USDT),) if TRADE_E1_T1 else (('e1', info['e1'], TRADE_USDT / 2), ('e2', info['e2'], TRADE_USDT / 2))
+            legs = (('e1', info['e1'], size),) if TRADE_E1_T1 else (('e1', info['e1'], size / 2), ('e2', info['e2'], size / 2))
             for leg, px, usd in legs:
                 qty = fmt_qty(sym, usd / px)
                 if float(qty) * px < _filters[sym]['min_notional'] * 1.02:
-                    raise RuntimeError('المبلغ صغير جداً لهذه العملة — زد TRADE_USDT')
+                    raise RuntimeError('المبلغ صغير جداً لهذه العملة — زد رأس المال')
                 o = bapi('POST', '/api/v3/order', {'symbol': sym, 'side': 'BUY', 'type': 'LIMIT', 'timeInForce': 'GTC',
                                                    'quantity': qty, 'price': fmt_px(sym, px), 'newOrderRespType': 'RESULT'})
                 t['entries'][leg] = {'id': o['orderId'], 'status': o['status']}; t['order_ids'].append(o['orderId'])
@@ -2557,11 +2566,11 @@ def trader_on_signal(info, state):
         with LOCK: state['trades'][info['key']] = t
         save_state(state)
         if TRADE_E1_T1:
-            tg_private(f'🟦 أمر شراء جديد: {sym} ({info["name"]})\nدخول 1 فقط: {fmt_px(sym, info["e1"])} بكامل المبلغ {TRADE_USDT:g}$\n'
-                       f'بيع كامل عند الهدف 1: {fmt_px(sym, info["targets"][0])} | الستوب: {fmt_px(sym, info["sl"])}')
+            tg_private(f'🟦 أمر شراء جديد: {sym} ({info["name"]}) فريم {info.get("tf", "")}\nدخول 1 فقط: {fmt_px(sym, info["e1"])} بمبلغ {size:g}$\n'
+                       f'بيع كامل عند الهدف 1: {fmt_px(sym, info["targets"][0])} | الستوب: إغلاق شمعة {info.get("tf", "")} تحت {fmt_px(sym, info["sl"])}')
         else:
             tg_private(f'🟦 أوامر شراء جديدة: {sym} ({info["name"]})\nدخول 1: {fmt_px(sym, info["e1"])} | دخول 2: {fmt_px(sym, info["e2"])}\n'
-                       f'الستوب: {fmt_px(sym, info["sl"])} | المبلغ: {TRADE_USDT:g}$')
+                       f'الستوب: {fmt_px(sym, info["sl"])} | المبلغ: {size:g}$')
     except Exception as e:
         tg_private(f'⚠️ {sym}: فشل وضع أوامر الشراء: {e}')
 
@@ -2629,7 +2638,7 @@ def _stop_level(t):
 def _plan(t, held, price):
     """Wanted protection orders: list of (qty, take_profit, stop)."""
     stop = _stop_level(t); T = t['targets']
-    if t.get('mode') == 'e1t1': return [(held, T[0], stop)]           # one OCO: everything at T1, or the stop
+    if t.get('mode') == 'e1t1': return [(held, T[0], stop * (1 - SAFETY_GAP / 100))]   # everything at T1; Binance stop = safety net only
     if t['best_tp'] == 0 and not t['recovery'] and sellable(t['sym'], held / 2, min(price, stop)) \
             and sellable(t['sym'], held - float(fmt_qty(t['sym'], held / 2)), min(price, stop)):
         h1 = float(fmt_qty(t['sym'], held / 2))
@@ -2685,9 +2694,18 @@ def trade_step(t, state):
     if e2t and t['best_tp'] == 0 and not t['recovery']:            # V26 "recovery": back up to E1 AFTER entry 2 filled
         after = [float(k[2]) for k in kl if int(k[0]) >= (e2t // 60_000) * 60_000 + 60_000] + [price]
         if max(after) >= t['e1']: t['recovery'] = True
+    if t.get('mode') == 'e1t1':
+        t['cost'] = L['cost']
+        tfm = TF_MS_BOT[t['tf']]; now = int(time.time() * 1000)
+        ck = bapi('GET', '/api/v3/klines', {'symbol': sym, 'interval': t['tf'], 'limit': 3}, signed=False)
+        closed = [k for k in ck if int(k[0]) + tfm <= now and int(k[0]) + tfm > t.get('fill_min', 0)]
+        if closed and float(closed[-1][4]) < t['sl']:                    # STOP = a closed candle of the pattern's timeframe below SL
+            _cancel_ocos(t); L = _ledger(t)
+            if sellable(sym, L['held'], price): _market_sell(t, L['held'])
+            _close(t, state, f'ستوب: إغلاق شمعة {t["tf"]} تحت {fmt_px(sym, t["sl"])}'); return
     if t['best_tp'] > prev: tg_private(f'🎯 {sym}: وصل الهدف {t["best_tp"]} — الستوب الآن عند {fmt_px(sym, _stop_level(t))}')
     if t['best_tp'] >= 1 and entries_open: _cancel_entries(t); entries_open = False
-    stop = _stop_level(t)
+    stop = _stop_level(t) * (1 - SAFETY_GAP / 100) if t.get('mode') == 'e1t1' else _stop_level(t)
     if price <= stop * (1 - EMERGENCY_GAP / 100):                       # price jumped through the stop-limit
         _cancel_ocos(t); L = _ledger(t)
         if sellable(sym, L['held'], price): _market_sell(t, L['held'])
