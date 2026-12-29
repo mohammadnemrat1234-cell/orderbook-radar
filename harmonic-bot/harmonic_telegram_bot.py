@@ -2369,7 +2369,9 @@ import hmac, hashlib
 BINANCE_KEY = os.environ.get('BINANCE_KEY', '').strip()
 BINANCE_SECRET = os.environ.get('BINANCE_SECRET', '').strip()
 TRADE_TESTNET = os.environ.get('BINANCE_TESTNET', '0') == '1'   # 1 = Binance Spot Testnet (fake money)
-TRADE_USDT = float(os.environ.get('TRADE_USDT', '50'))           # USDT per signal (half at E1, half at E2)
+TRADE_USDT = float(os.environ.get('TRADE_USDT', '50'))           # USDT per signal
+TRADE_E1_T1 = True   # Mohammad 29/12 (backtest 2022-26 out-of-sample): all of TRADE_USDT at ENTRY 1 only, everything sold at T1 or at the
+                     # stop — no ENTRY 2, no trailing, no break-even. False = the old plan (half E1 / half E2, T1+T7, trailing).
 MAX_OPEN_TRADES = int(os.environ.get('MAX_OPEN_TRADES', '3'))
 DAILY_MAX_LOSS_USDT = float(os.environ.get('DAILY_MAX_LOSS_USDT', '15'))  # stop opening new trades for the day after this loss
 TRADE_CHAT_ID = os.environ.get('TRADE_CHAT_ID', '')               # your private chat with the bot ('' = auto-detect after /start)
@@ -2536,10 +2538,11 @@ def trader_on_signal(info, state):
         t = {'key': info['key'], 'sym': sym, 'name': info['name'], 'e1': info['e1'], 'e2': info['e2'], 'sl': info['sl'],
              'targets': list(info['targets']), 'opened': int(time.time() * 1000), 'state': 'pending',
              'entries': {}, 'order_ids': [], 'oco': [], 'best_tp': 0, 'recovery': False, 'filled_any': False,
-             'last_min': int(time.time() * 1000) - 60_000, 'plan_sig': None}
+             'last_min': int(time.time() * 1000) - 60_000, 'plan_sig': None, 'mode': 'e1t1' if TRADE_E1_T1 else 'v26'}
         try:
-            for leg, px in (('e1', info['e1']), ('e2', info['e2'])):
-                qty = fmt_qty(sym, TRADE_USDT / 2 / px)
+            legs = (('e1', info['e1'], TRADE_USDT),) if TRADE_E1_T1 else (('e1', info['e1'], TRADE_USDT / 2), ('e2', info['e2'], TRADE_USDT / 2))
+            for leg, px, usd in legs:
+                qty = fmt_qty(sym, usd / px)
                 if float(qty) * px < _filters[sym]['min_notional'] * 1.02:
                     raise RuntimeError('المبلغ صغير جداً لهذه العملة — زد TRADE_USDT')
                 o = bapi('POST', '/api/v3/order', {'symbol': sym, 'side': 'BUY', 'type': 'LIMIT', 'timeInForce': 'GTC',
@@ -2553,8 +2556,12 @@ def trader_on_signal(info, state):
             raise
         with LOCK: state['trades'][info['key']] = t
         save_state(state)
-        tg_private(f'🟦 أوامر شراء جديدة: {sym} ({info["name"]})\nدخول 1: {fmt_px(sym, info["e1"])} | دخول 2: {fmt_px(sym, info["e2"])}\n'
-                   f'الستوب: {fmt_px(sym, info["sl"])} | المبلغ: {TRADE_USDT:g}$')
+        if TRADE_E1_T1:
+            tg_private(f'🟦 أمر شراء جديد: {sym} ({info["name"]})\nدخول 1 فقط: {fmt_px(sym, info["e1"])} بكامل المبلغ {TRADE_USDT:g}$\n'
+                       f'بيع كامل عند الهدف 1: {fmt_px(sym, info["targets"][0])} | الستوب: {fmt_px(sym, info["sl"])}')
+        else:
+            tg_private(f'🟦 أوامر شراء جديدة: {sym} ({info["name"]})\nدخول 1: {fmt_px(sym, info["e1"])} | دخول 2: {fmt_px(sym, info["e2"])}\n'
+                       f'الستوب: {fmt_px(sym, info["sl"])} | المبلغ: {TRADE_USDT:g}$')
     except Exception as e:
         tg_private(f'⚠️ {sym}: فشل وضع أوامر الشراء: {e}')
 
@@ -2611,6 +2618,7 @@ def _place_oco(t, qty, tp, stop, price):
 
 
 def _stop_level(t):
+    if t.get('mode') == 'e1t1': return t['sl']                         # no trailing / break-even in the E1 -> T1 plan
     T, k = t['targets'], t['best_tp']
     if k >= 3: return T[k - 3]
     if k >= 1: return t['e1']
@@ -2621,6 +2629,7 @@ def _stop_level(t):
 def _plan(t, held, price):
     """Wanted protection orders: list of (qty, take_profit, stop)."""
     stop = _stop_level(t); T = t['targets']
+    if t.get('mode') == 'e1t1': return [(held, T[0], stop)]           # one OCO: everything at T1, or the stop
     if t['best_tp'] == 0 and not t['recovery'] and sellable(t['sym'], held / 2, min(price, stop)) \
             and sellable(t['sym'], held - float(fmt_qty(t['sym'], held / 2)), min(price, stop)):
         h1 = float(fmt_qty(t['sym'], held / 2))
