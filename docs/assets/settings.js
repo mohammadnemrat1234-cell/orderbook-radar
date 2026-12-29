@@ -49,7 +49,7 @@ function render() {
     ${row('أقل قوة لرسالة Entry 1', 'النماذج الاستباقية تنزل بأي قوة؛ رسالة Entry 1 (اللي تنقلها لقناة VIP) فقط من هذه القوة وفوق', sel('min_strength', c.min_strength, [0, 1, 2, 3, 4, 5, 6, 7, 8].map(x => [x, x + " / 8"])))}
     ${row('أقل ستوب', '% من متوسط الدخول', num('min_stop_loss', c.min_stop_loss, 0.1, 0, 50, '%'))}
     ${row('أعلى ستوب', '% من متوسط الدخول', num('max_stop_loss', c.max_stop_loss, 0.1, 0.1, 50, '%'))}
-    ${row('Target Rebound', 'إلغاء النموذج قبل الدخول إذا ارتد السعر هذا العدد من الأهداف', sel('prospective_invalidation', c.prospective_invalidation || '3-Target Rebound', IV_L.map(x => [x, x])))}
+    ${row('Target Rebound', 'إلغاء النموذج قبل الدخول إذا ارتد السعر هذا العدد من الأهداف', sel('prospective_invalidation', c.prospective_invalidation || '2-Target Rebound', IV_L.map(x => [x, x])))}
     ${row('أقل عائد/مخاطرة', 'للهدف الأول', sel('minimum_rrr', c.minimum_rrr, [['All Ratios', 'أي نسبة'], ['1:1', '1 : 1'], ['1.5:1', '1.5 : 1'], ['2:1', '2 : 1'], ['2.5:1', '2.5 : 1'], ['3:1', '3 : 1']]))}
     ${row('Prospective Threshold', 'متى يظهر النموذج الاستباقي (1 = اختراق مستوى 1 من تصحيح BC)', sel('prospective_threshold', c.prospective_threshold, [[0.382, '0.382'], [0.5, '0.5'], [0.618, '0.618'], [0.886, '0.886'], [1, '1'], [1.13, '1.13']]))}
     ${row('تنبيهات تغيّر القوة', 'رد قصير ⬆️/⬇️ على رسالة القوة عند ارتفاع أو انخفاض مجموعها (رسالة القوة تُعدَّل دائماً)', sw('upgrade_alerts', c.upgrade_alerts !== false))}

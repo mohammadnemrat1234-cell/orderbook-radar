@@ -29,9 +29,9 @@
   "trade_usdt": 50,
   "max_open_trades": 3,
   "daily_max_loss_usdt": 15,
-  "updated": "2026-12-28T02:20:00+03:00",
+  "updated": "2026-12-29T09:40:00+03:00",
   "freechart_hide": [
     "XPL"
   ],
-  "prospective_invalidation": "3-Target Rebound"
+  "prospective_invalidation": "2-Target Rebound"
 }
