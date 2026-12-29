@@ -2373,8 +2373,10 @@ TRADE_TESTNET = os.environ.get('BINANCE_TESTNET', '0') == '1'   # 1 = Binance Sp
 TRADE_USDT = float(os.environ.get('TRADE_USDT', '50'))           # USDT per signal
 TRADE_PCT = float(os.environ.get('TRADE_PCT', '10'))           # Mohammad 29/12: each trade = this % of the capital (USDT + the bot's open trades); 0 = fixed TRADE_USDT
 SAFETY_GAP = 4.0     # the stop is a CANDLE CLOSE below SL (checked by the bot, like the backtest); Binance only holds a safety stop this % under SL, for when the bot is offline
-TRADE_E1_T1 = True   # Mohammad 29/12 (backtest 2022-26 out-of-sample): all of TRADE_USDT at ENTRY 1 only, everything sold at T1 or at the
-                     # stop — no ENTRY 2, no trailing, no break-even. False = the old plan (half E1 / half E2, T1+T7, trailing).
+TRADE_MODE = 'trail1'   # Mohammad 29/12 (backtest 2022-Aug26: best of all variants): all of the size at ENTRY 1 only, NO selling before T7;
+                        # 1-Target Trailing: after T1 the stop moves to ENTRY 1, after T2 to T1, after T3 to T2 ... (moved stop = TOUCH, on Binance);
+                        # the original stop = a CANDLE CLOSE below SL. 'e1t1' = sell everything at T1. 'v26' = the old half E1 / half E2 plan.
+TRADE_E1_T1 = TRADE_MODE in ('e1t1', 'trail1')   # one entry (E1 only)
 MAX_OPEN_TRADES = int(os.environ.get('MAX_OPEN_TRADES', '10'))
 DAILY_MAX_LOSS_USDT = float(os.environ.get('DAILY_MAX_LOSS_USDT', '15'))  # stop opening new trades for the day after this loss
 TRADE_CHAT_ID = os.environ.get('TRADE_CHAT_ID', '')               # your private chat with the bot ('' = auto-detect after /start)
@@ -2546,7 +2548,7 @@ def trader_on_signal(info, state):
         t = {'key': info['key'], 'sym': sym, 'name': info['name'], 'e1': info['e1'], 'e2': info['e2'], 'sl': info['sl'],
              'targets': list(info['targets']), 'opened': int(time.time() * 1000), 'state': 'pending',
              'entries': {}, 'order_ids': [], 'oco': [], 'best_tp': 0, 'recovery': False, 'filled_any': False,
-             'last_min': int(time.time() * 1000) - 60_000, 'plan_sig': None, 'mode': 'e1t1' if TRADE_E1_T1 else 'v26',
+             'last_min': int(time.time() * 1000) - 60_000, 'plan_sig': None, 'mode': TRADE_MODE,
              'tf': info.get('tf', '1h'), 'size': size, 'cost': 0.0}
         try:
             legs = (('e1', info['e1'], size),) if TRADE_E1_T1 else (('e1', info['e1'], size / 2), ('e2', info['e2'], size / 2))
@@ -2565,7 +2567,11 @@ def trader_on_signal(info, state):
             raise
         with LOCK: state['trades'][info['key']] = t
         save_state(state)
-        if TRADE_E1_T1:
+        if TRADE_MODE == 'trail1':
+            tg_private(f'🟦 أمر شراء جديد: {sym} ({info["name"]}) فريم {info.get("tf", "")}\nدخول 1 فقط: {fmt_px(sym, info["e1"])} بمبلغ {size:g}$\n'
+                       f'الستوب: إغلاق شمعة {info.get("tf", "")} تحت {fmt_px(sym, info["sl"])}\n'
+                       f'بعد كل هدف يرتفع الستوب (1-Target Trailing) — البيع كاملاً عند لمس ستوب التأمين أو عند الهدف 7: {fmt_px(sym, info["targets"][6])}')
+        elif TRADE_E1_T1:
             tg_private(f'🟦 أمر شراء جديد: {sym} ({info["name"]}) فريم {info.get("tf", "")}\nدخول 1 فقط: {fmt_px(sym, info["e1"])} بمبلغ {size:g}$\n'
                        f'بيع كامل عند الهدف 1: {fmt_px(sym, info["targets"][0])} | الستوب: إغلاق شمعة {info.get("tf", "")} تحت {fmt_px(sym, info["sl"])}')
         else:
@@ -2628,6 +2634,9 @@ def _place_oco(t, qty, tp, stop, price):
 
 def _stop_level(t):
     if t.get('mode') == 'e1t1': return t['sl']                         # no trailing / break-even in the E1 -> T1 plan
+    if t.get('mode') == 'trail1':                                        # 1-Target Trailing: T1 -> E1, T2 -> T1, T3 -> T2 ...
+        k = t['best_tp']
+        return t['targets'][k - 2] if k >= 2 else t['e1'] if k == 1 else t['sl']
     T, k = t['targets'], t['best_tp']
     if k >= 3: return T[k - 3]
     if k >= 1: return t['e1']
@@ -2639,6 +2648,8 @@ def _plan(t, held, price):
     """Wanted protection orders: list of (qty, take_profit, stop)."""
     stop = _stop_level(t); T = t['targets']
     if t.get('mode') == 'e1t1': return [(held, T[0], stop * (1 - SAFETY_GAP / 100))]   # everything at T1; Binance stop = safety net only
+    if t.get('mode') == 'trail1':                                        # everything at T7; before T1 Binance holds only the safety stop
+        return [(held, T[6], stop if t['best_tp'] >= 1 else stop * (1 - SAFETY_GAP / 100))]
     if t['best_tp'] == 0 and not t['recovery'] and sellable(t['sym'], held / 2, min(price, stop)) \
             and sellable(t['sym'], held - float(fmt_qty(t['sym'], held / 2)), min(price, stop)):
         h1 = float(fmt_qty(t['sym'], held / 2))
@@ -2694,7 +2705,7 @@ def trade_step(t, state):
     if e2t and t['best_tp'] == 0 and not t['recovery']:            # V26 "recovery": back up to E1 AFTER entry 2 filled
         after = [float(k[2]) for k in kl if int(k[0]) >= (e2t // 60_000) * 60_000 + 60_000] + [price]
         if max(after) >= t['e1']: t['recovery'] = True
-    if t.get('mode') == 'e1t1':
+    if t.get('mode') in ('e1t1', 'trail1') and prev == 0:              # before T1 the stop is the CANDLE CLOSE below SL
         t['cost'] = L['cost']
         tfm = TF_MS_BOT[t['tf']]; now = int(time.time() * 1000)
         ck = bapi('GET', '/api/v3/klines', {'symbol': sym, 'interval': t['tf'], 'limit': 3}, signed=False)
@@ -2705,7 +2716,7 @@ def trade_step(t, state):
             _close(t, state, f'ستوب: إغلاق شمعة {t["tf"]} تحت {fmt_px(sym, t["sl"])}'); return
     if t['best_tp'] > prev: tg_private(f'🎯 {sym}: وصل الهدف {t["best_tp"]} — الستوب الآن عند {fmt_px(sym, _stop_level(t))}')
     if t['best_tp'] >= 1 and entries_open: _cancel_entries(t); entries_open = False
-    stop = _stop_level(t) * (1 - SAFETY_GAP / 100) if t.get('mode') == 'e1t1' else _stop_level(t)
+    stop = _stop_level(t) * (1 - SAFETY_GAP / 100) if (t.get('mode') == 'e1t1' or (t.get('mode') == 'trail1' and t['best_tp'] == 0)) else _stop_level(t)
     if price <= stop * (1 - EMERGENCY_GAP / 100):                       # price jumped through the stop-limit
         _cancel_ocos(t); L = _ledger(t)
         if sellable(sym, L['held'], price): _market_sell(t, L['held'])
