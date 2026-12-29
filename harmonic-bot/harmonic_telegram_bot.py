@@ -1797,11 +1797,13 @@ APEX_SEP = '───────────────────'
 APEX_DIGITS = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣']
 PAIR_LINE = '💎 PAIR: {}/USDT'
 
-def apex_text(sym, tf, tick, e1, e2, sl, targets, single, time_ms):
+def apex_text(sym, tf, tick, e1, e2, sl, targets, single, time_ms, name=None):
     """Suhaib's APEX template, literally. TP% from ENTRY 1; SL% from the average entry (or the single entry)."""
     coin = sym[:-4]
     E1 = float(clean_price(e1, tick)); E2 = float(clean_price(e2, tick)); SL = float(clean_price(sl, tick))
-    lines = ['📈 Trader/ Suhaib AlMashhadani', APEX_SEP, '✨ بسم الله توكلت على الله ✨', APEX_SEP,
+    # Suhaib 29/12: the 'Trader / بسم الله' header is replaced by the pattern title
+    head = f'{ptitle(name)} by Harmonic Trading Strategy Indicator [Suhaib AlMashhadani]' if name else 'Harmonic Trading Strategy Indicator [Suhaib AlMashhadani]'
+    lines = [head, APEX_SEP,
              PAIR_LINE.format(coin), '🔶 ENTRY ZONE:', f'✨ ENTRY 1: {px_str(e1, tick)}']
     if not single: lines.append(f'✨ ENTRY 2: {px_str(e2, tick)}')
     lines += [APEX_SEP, '🎯 TARGETS:']
@@ -1817,13 +1819,17 @@ def apex_text(sym, tf, tick, e1, e2, sl, targets, single, time_ms):
 
 def tr_apex(tr, time_ms=None):
     return apex_text(tr['sym'], tr['tf'], tr['tick'], tr['e1'], tr['e2'], tr['sl'], tr['targets'], tr.get('single'),
-                     time_ms or tr['formed_close_ms'])
+                     time_ms or tr['formed_close_ms'], tr.get('name'))
 
 PATTERN_EMOJI = {'Shark': '🦈', 'Gartley': '🌀', 'Bat': '🦇', 'Alt Bat': '🦇', 'Crab': '🦀', 'Deep Crab': '🦀',
                  'Butterfly': '🦋', 'Lightning Bolt': '⚡'}
 def pname(name):
     """Pattern name with its emoji (Suhaib): 'Shark 🦈'."""
     e = PATTERN_EMOJI.get(name); return f'{name} {e}' if e else name
+
+def ptitle(name, prospective=True):
+    """Suhaib 29/12: '🌀 Prospective Gartley 🌀 Pattern Detected'."""
+    e = PATTERN_EMOJI.get(name, '🔔'); return f'{e} {"Prospective " if prospective else ""}{name} {e} Pattern Detected'
 
 STRENGTH_NAMES = ['RSI Divergence', 'MACD Crossover', 'Order Block', 'Fair Value Gap', 'Fibonacci Accuracy',
                   'Trendline', 'Trendline Breakout', 'Reversal Confirmation']
@@ -1833,9 +1839,8 @@ def details_text(tr):
     coin = tr['sym'][:-4]; bolt = tr.get('bolt'); kind = tr.get('det_kind', 'new')
     lines = []
     if tr.get('late_min') and kind == 'new': lines += [f'⏪ Missed Signal — Detected {tr["late_min"]} minutes ago', '']
-    if kind == 'bolt2': head = f'⚡ {pname(tr["name"])} Pattern Detected — Price Leads Time'
-    elif bolt: head = f'⚡ Prospective {pname(tr["name"])} Pattern Detected'
-    else: head = f'🔔 Prospective {pname(tr["name"])} Pattern Detected'
+    if kind == 'bolt2': head = f'{ptitle(tr["name"], False)} — Price Leads Time'
+    else: head = ptitle(tr['name'])
     items = tr.get('items') or [False] * 8
     lines += [head, '', f'💎 #{coin}/USDT | {tr["tf"]}', '', f'💪 Pattern Strength: {sum(items)}/8', '']
     lines += [f'{"✅" if ok else "❌"} {n}' for ok, n in zip(items, STRENGTH_NAMES)]
