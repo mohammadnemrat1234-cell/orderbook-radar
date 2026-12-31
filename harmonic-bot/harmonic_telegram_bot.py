@@ -1334,6 +1334,7 @@ def main():
 #      APEX message first (no buttons), then the details/strength message as a reply (buttons only there).
 #  (2) Strength (8 V50 items) edited live; a short reply when the total goes up or down.
 #  (3) Near-entry APEX (ENTRY 1 < price <= ENTRY 1 x 1.006), again only after a new cycle through a target.
+#      Suhaib 28/12 + 31/12: no repeats; one 'Entry 1' message (strength >= MIN_STRENGTH) when price is 0.3% above ENTRY 1.
 #  (4) Tracker: Entry 1/2, Entry Target 1, TP1..TP7, moved stops (touch), original SL (candle close),
 #      cancel (C / B break, Bolt time) with the APEX PAIR line marked '❌ ملغية'. Daily report after midnight.
 #  (5) Self-healing restarts; missed signals of the last 3 hours on every (re)start.
@@ -1368,7 +1369,8 @@ APEX_STOP_TARGET = 4                 # no more APEX once price reaches T4 before
 CALCULATED_BARS, LOOKBACK = 800, 400   # Historical Calculation / Historical Search (Suhaib, 21-12-2026)
 GMT3 = timezone(timedelta(hours=3))  # every time in the channel is GMT+3
 POLL_SEC = 5                         # live price check interval: ONE request for all coins' prices (Suhaib 29/12)
-NEAR_ENTRY_PCT = 0.5                 # a pattern whose price is within this % of ENTRY 1 (or below it) is checked at once
+ENTRY_ALERT_PCT = 0.3                # Suhaib 31/12: 'Entry 1' goes out when price comes down to this % ABOVE ENTRY 1 (before the touch)
+NEAR_ENTRY_PCT = 0.8                 # a pattern whose price is within this % of ENTRY 1 (or below it) is checked at once
 VIP_CHECK_SEC, LOW_CHECK_SEC = 60, 120   # otherwise: strength >= MIN_STRENGTH every minute, the rest every 2 minutes
 ENTRY_STALE_MIN = 15                 # Entry 1 only if price reached ENTRY 1 at most this many minutes before the APEX was sent
 MAX_TRACK_DAYS = 30                  # a pattern that never fills is dropped silently after this (open trades never)
@@ -2172,6 +2174,19 @@ def enter(tr, st):
     tr['state'] = 'intrade'; tr['e1_min'] = st; tr['best_tp'] = 0; tr['e2_hit'] = False; tr['e1t'] = False
     tr['events'].append(('e1', None, st))
 
+def entry_alert(tr, m, now_ms):
+    """Suhaib 31/12: price came down to ENTRY_ALERT_PCT above ENTRY 1 -> tr['alert'] = [entry price, minute], once per entry zone.
+    Only the last ENTRY_STALE_MIN minutes count: an older approach that never filled waits for the next one."""
+    st, hi, lo, cl = m
+    if tr.get('alert') or st + 60_000 < now_ms - ENTRY_STALE_MIN * 60_000: return
+    up = 1 + ENTRY_ALERT_PCT / 100; b = tr.get('bolt'); px = None
+    if b:                                                    # Lightning Bolt: the zone that is open at this minute, price not under it
+        if b.get('e1e') is not None and st < b['d_ms']:
+            if lo <= b['e1e'] * up and hi >= b['e2e']: px = b['e1e']
+        elif b.get('main_ok', True) and b['d_ms'] <= st < b['end_ms'] and lo <= b['p1'] * up and hi >= b['p2']: px = b['p1']
+    elif lo <= tr['e1'] * up: px = tr['e1']
+    if px is not None and px not in tr.get('e1_sent', []): tr['alert'] = [px, st]
+
 def pre_step(tr, minutes, price, now_ms):
     """Before entry: PRZ 2 / PRZ fill, C or B break (cancel), Bolt expiry, T4 (stop APEX), near-entry APEX."""
     seen = [m for m in minutes if m[0] + 60_000 > tr['formed_close_ms']]
@@ -2180,6 +2195,7 @@ def pre_step(tr, minutes, price, now_ms):
         st, hi, lo, cl = m
         if tr.get('c') and hi >= tr['c']: tr['cancel_ms'] = st; return 'c'
         if tr.get('kind') in (5, 6) and tr.get('b') and hi >= tr['b'] and CRAB_THRESHOLD != 'Same as PDT': tr['cancel_ms'] = st; return 'b'
+        entry_alert(tr, m, now_ms)
         if b:
             if b.get('e1e') is not None and st < b['d_ms'] and lo <= b['e1e'] and hi >= b['e2e']:
                 tr.update(e1=b['e1e'], e2=b['e2e'], sl=b['sle'], targets=list(b['tgt_e']), early=True)
@@ -2265,8 +2281,8 @@ def _all_prices():
     except Exception as e: log(f'prices: {e}'); return {}
 
 def _due(tr, px, now):
-    """Suhaib 29/12: Entry 1 as soon as price touches ENTRY 1. Patterns near or below ENTRY 1 are read at once (1-minute
-    candles = exact touch minute); the others less often. VIP-grade patterns (strength >= MIN_STRENGTH) first."""
+    """Suhaib 29/12 + 31/12: Entry 1 as soon as price is ENTRY_ALERT_PCT above ENTRY 1. Patterns near or below it are read at once
+    (1-minute candles = exact minute); the others less often. VIP-grade patterns (strength >= MIN_STRENGTH) first."""
     if tr['state'] == 'intrade': return True
     vip = tr.get('birth_strength', tr.get('strength', 0)) >= MIN_STRENGTH
     last = tr.get('chk', 0)
@@ -2305,23 +2321,34 @@ def monitor_once(state):
                 if tr['state'] != 'intrade':
                     act = pre_step(tr, minutes, price, now_ms)
                     if act in ('c', 'b', 'expire', 'rebound'): cancel_pattern(tr, act)
-                    # Suhaib 28/12: the APEX goes out once only (no near-entry repeat); price reaching ENTRY 1 -> one
-                    # 'Entry 1' reply to the APEX if the strength is >= MIN_STRENGTH, then the bot stops following it
-                    # (the VIP channel's tracker takes over from that message).
+                    # Suhaib 28/12: the APEX goes out once only (no near-entry repeat); one 'Entry 1' reply to the APEX if the
+                    # strength is >= MIN_STRENGTH, then the bot stops following it (the VIP channel's tracker takes over).
+                    # Suhaib 31/12: that message goes out when price is ENTRY_ALERT_PCT above ENTRY 1, not on the touch. Until the
+                    # real touch the pattern is still 'before entry': the normal cancel rules (and message) keep working.
+                    al = tr.pop('alert', None); sent1 = tr.setdefault('e1_sent', [])
+                    ok1 = tr.get('birth_strength', tr.get('strength', 0)) >= MIN_STRENGTH   # strength when the pattern appeared (backtest 2022-26: later upgrades lose)
                     if tr['state'] == 'intrade':
                         tr['apex_ref'] = tr.get('apex_msg')
                         stale = not tr.get('missed_ok') and tr['e1_min'] < tr.get('apex_sent_ms', tr['e1_min']) - ENTRY_STALE_MIN * 60_000
-                        if stale:     # price reached ENTRY 1 long before the APEX went out (missed signal): no Entry 1 (POWR 28/12)
+                        if tr['e1'] in sent1:
+                            tr['events'] = []
+                            tr['reason'] = f'entry touched — Entry 1 was already sent at +{ENTRY_ALERT_PCT:g}% — no tracking after entry'
+                        elif stale:     # price reached ENTRY 1 long before the APEX went out (missed signal): no Entry 1 (POWR 28/12)
                             tr['events'] = []
                             tr['reason'] = f'entry was reached {round((tr["apex_sent_ms"] - tr["e1_min"]) / 60000)} min before the APEX was sent — no Entry 1'
-                        elif tr.get('birth_strength', tr.get('strength', 0)) >= MIN_STRENGTH:   # strength when the pattern appeared (backtest 2022-26: later upgrades lose)
-                            tr['events'] = [e for e in tr['events'] if e[0] == 'e1']
+                        elif ok1:
+                            t1 = al[1] if al and al[0] == tr['e1'] else tr['e1_min']      # fell through both levels between two checks: one message
+                            tr['events'] = [('e1', None, t1) for e in tr['events'] if e[0] == 'e1']
                             tr['reason'] = f'Entry 1 sent (strength {tr.get("strength", 0)}/8) — no tracking after entry'
                         else:
                             tr['events'] = []
                             tr['reason'] = f'entry reached, strength at birth {tr.get("birth_strength", tr.get("strength", 0))}/8 < {MIN_STRENGTH} — no Entry 1'
                         send_events(tr, state)
                         tr['state'] = 'done'; tr['frozen'] = True
+                    elif al and ok1 and tr['state'] != 'done':
+                        if tg_send(tracker_text({**tr, 'e1': al[0]}, 'e1', None, al[1]) + '\n' + time_line(al[1]), reply_to=tr.get('apex_msg'), dedupe=True):
+                            sent1.append(al[0])
+                            log(f'TRACKER e1 (+{ENTRY_ALERT_PCT:g}%): {tr["sym"]} {tr["tf"]} {tr["name"]}'); log_track('entry_alert', tr, f'price within {ENTRY_ALERT_PCT:g}% above ENTRY 1')
                 else:
                     tr['events'] = []; tr['state'] = 'done'; tr['frozen'] = True
                     tr['reason'] = 'tracking after entry stopped (Suhaib 28/12)'
