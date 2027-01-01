@@ -26,6 +26,8 @@
   "apex_stop_target": 4,
   "catchup_hours": 0,
   "trading_on": true,
+  "compass_trading": true,
+  "compass_alerts": true,
   "trade_usdt": 50,
   "max_open_trades": 3,
   "daily_max_loss_usdt": 15,

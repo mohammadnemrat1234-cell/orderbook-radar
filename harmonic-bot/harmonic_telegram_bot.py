@@ -1556,6 +1556,8 @@ SETTINGS_API = 'https://api.github.com/repos/mohammadnemrat1234-cell/orderbook-r
 SETTINGS_RAW = 'https://raw.githubusercontent.com/mohammadnemrat1234-cell/orderbook-radar/main/docs/settings.json'
 USE_REMOTE_SETTINGS = os.environ.get('HSI_REMOTE_SETTINGS', '1') == '1'
 CHANNEL_ON = True; STRENGTH_ALERTS = True; TRADING_ON = True
+COMPASS_TRADING = True     # Suhaib + Mohammad 1/1/2027: market compass filters the REAL trades only (never the channel)
+COMPASS_ALERTS = True      # one channel message when the compass state changes (the admins decide the channel settings)
 BINANCE_KEY_SET = bool(os.environ.get('BINANCE_KEY', '').strip() and os.environ.get('BINANCE_SECRET', '').strip())
 VISIBLE_PATTERNS = None          # None = all eight
 _remote_last = None; _remote_checked = 0; _qual_reset = False
@@ -1568,7 +1570,7 @@ def _validated(j):
             v = cast(j[k])
             if lo <= v <= hi: out[k] = v
         except Exception: pass
-    for k in ('channel_on', 'upgrade_alerts', 'trading_on'):
+    for k in ('channel_on', 'upgrade_alerts', 'trading_on', 'compass_trading', 'compass_alerts'):
         if isinstance(j.get(k), bool): out[k] = j[k]
     num('min_strength', 0, 8, int); num('min_stop_loss', 0, 50); num('max_stop_loss', 0.1, 50)
     if 'min_stop_loss' in out and 'max_stop_loss' in out and out['min_stop_loss'] >= out['max_stop_loss']:
@@ -1594,6 +1596,7 @@ def _validated(j):
 def refresh_remote_settings(force=False):
     """Read the settings saved from the website. Checked every 5 minutes; never crashes the bot."""
     global _remote_last, _remote_checked, CHANNEL_ON, STRENGTH_ALERTS, TRADING_ON, VISIBLE_PATTERNS, FREECHART_HIDE
+    global COMPASS_TRADING, COMPASS_ALERTS
     global MIN_STRENGTH, MIN_STOP_LOSS, MAX_STOP_LOSS, MINIMUM_RRR, PROSPECTIVE_THRESHOLD, PROSPECTIVE_INVALIDATION
     global TIMEFRAMES, APEX_NEAR_PCT, APEX_STOP_TARGET, CATCHUP_HOURS_ON_START, TRADE_USDT, MAX_OPEN_TRADES, DAILY_MAX_LOSS_USDT
     if not USE_REMOTE_SETTINGS or (not force and time.time() - _remote_checked < 300): return
@@ -1613,6 +1616,7 @@ def refresh_remote_settings(force=False):
     first = _remote_last is None; _remote_last = v
     if not first: _qual_reset = True     # new filters: don't post every old pattern that now happens to qualify
     CHANNEL_ON = v.get('channel_on', CHANNEL_ON); STRENGTH_ALERTS = v.get('upgrade_alerts', STRENGTH_ALERTS)
+    COMPASS_TRADING = v.get('compass_trading', COMPASS_TRADING); COMPASS_ALERTS = v.get('compass_alerts', COMPASS_ALERTS)
     TRADING_ON = v.get('trading_on', TRADING_ON); VISIBLE_PATTERNS = v.get('patterns', VISIBLE_PATTERNS); FREECHART_HIDE = v.get('freechart_hide', FREECHART_HIDE)
     MIN_STRENGTH = v.get('min_strength', MIN_STRENGTH); TIMEFRAMES = list(v.get('timeframes', TIMEFRAMES))
     MIN_STOP_LOSS = v.get('min_stop_loss', MIN_STOP_LOSS); MAX_STOP_LOSS = v.get('max_stop_loss', MAX_STOP_LOSS)
@@ -1625,7 +1629,8 @@ def refresh_remote_settings(force=False):
         DAILY_MAX_LOSS_USDT = v.get('daily_max_loss_usdt', DAILY_MAX_LOSS_USDT)
     txt = (f'القناة: {"تعمل" if CHANNEL_ON else "متوقفة"} | الفريمات: {" ".join(TIMEFRAMES)} | Entry 1 للقوة {MIN_STRENGTH}+ | {PROSPECTIVE_INVALIDATION} | الستوب {MIN_STOP_LOSS:g}%–{MAX_STOP_LOSS:g}% | RRR {MINIMUM_RRR} | '
            f'Threshold {PROSPECTIVE_THRESHOLD:g} | APEX {APEX_NEAR_PCT:g}% حتى T{APEX_STOP_TARGET} | تنبيهات تغيّر القوة: {"نعم" if STRENGTH_ALERTS else "لا"} | '
-           f'النماذج: {len(VISIBLE_PATTERNS or NAMES)}/8 | التداول الحقيقي: {("يعمل " + f"{TRADE_USDT:g}$ × {MAX_OPEN_TRADES}") if (TRADING_ON and BINANCE_KEY_SET) else "لا يعمل (لا توجد مفاتيح باينانس في كولاب)" if TRADING_ON else "موقوف من الموقع"}')
+           f'النماذج: {len(VISIBLE_PATTERNS or NAMES)}/8 | التداول الحقيقي: {("يعمل " + f"{TRADE_USDT:g}$ × {MAX_OPEN_TRADES}") if (TRADING_ON and BINANCE_KEY_SET) else "لا يعمل (لا توجد مفاتيح باينانس في كولاب)" if TRADING_ON else "موقوف من الموقع"} | '
+           f'بوصلة التداول: {"تعمل" if COMPASS_TRADING else "مطفية"} | تنبيه البوصلة للقناة: {"نعم" if COMPASS_ALERTS else "لا"}')
     log(('Website settings: ' if first else 'Website settings CHANGED: ') + txt)
     if not first and 'tg_private' in globals(): tg_private('⚙️ تم تطبيق إعدادات جديدة من الموقع\n' + txt.replace(' | ', '\n'))
 
@@ -1756,6 +1761,7 @@ def save_state(state):
         state['msg_guard'] = {k: v for k, v in state.get('msg_guard', {}).items() if v[0] > time.time() - 86400}
         state['track'] = {k: v for k, v in state['track'].items() if v['state'] != 'done' or v['created'] > cutoff}
         state['trades'] = {k: v for k, v in state.get('trades', {}).items() if v['state'] != 'closed' or v.get('closed_ms', 0) / 1000 > cutoff}
+        state['rt_wait'] = {k: v for k, v in state.get('rt_wait', {}).items() if v.get('created', 0) > time.time() - MAX_TRACK_DAYS * 86400}
         with open(STATE_FILE + '.tmp', 'w') as f: json.dump(state, f)
         os.replace(STATE_FILE + '.tmp', STATE_FILE)
 
@@ -2338,6 +2344,7 @@ def monitor_once(state):
                             tr['reason'] = f'entry was reached {round((tr["apex_sent_ms"] - tr["e1_min"]) / 60000)} min before the APEX was sent — no Entry 1'
                         elif ok1:
                             t1 = al[1] if al and al[0] == tr['e1'] else tr['e1_min']      # fell through both levels between two checks: one message
+                            trader_on_trigger(tr, state, t4_before='reached before entry' in (tr.get('reason') or ''))
                             tr['events'] = [('e1', None, t1) for e in tr['events'] if e[0] == 'e1']
                             tr['reason'] = f'Entry 1 sent (strength {tr.get("strength", 0)}/8) — no tracking after entry'
                         else:
@@ -2346,6 +2353,8 @@ def monitor_once(state):
                         send_events(tr, state)
                         tr['state'] = 'done'; tr['frozen'] = True
                     elif al and ok1 and tr['state'] != 'done':
+                        if al[0] == tr['e1']:            # Mohammad + Suhaib 1/1/2027: the real buy order goes in at this same moment
+                            trader_on_trigger(tr, state, t4_before=tr['state'] == 'watch')
                         if tg_send(tracker_text({**tr, 'e1': al[0]}, 'e1', None, al[1]) + '\n' + time_line(al[1]), reply_to=tr.get('apex_msg'), dedupe=True):
                             sent1.append(al[0])
                             log(f'TRACKER e1 (+{ENTRY_ALERT_PCT:g}%): {tr["sym"]} {tr["tf"]} {tr["name"]}'); log_track('entry_alert', tr, f'price within {ENTRY_ALERT_PCT:g}% above ENTRY 1')
@@ -2356,6 +2365,8 @@ def monitor_once(state):
                 tr['last_min'] = minutes[-1][0]          # re-read the forming minute next time
             if tr['state'] == 'done':
                 log(f'Tracking ended: {tr["sym"]} {tr["tf"]} {tr["name"]} — {tr.get("reason")}')
+                with LOCK: w_ = state.get('rt_wait', {}).pop(k, None)      # never reached the +0.3% trigger: no real buy
+                if w_: log(f'[TRADE] {tr["sym"]}: no real buy (pattern ended before price came to ENTRY 1 + {ENTRY_ALERT_PCT:g}%)')
                 log_track('track_end', tr, tr.get('reason', ''))
             with LOCK:
                 if k in state['track'] and state['track'][k]['state'] != 'done':
@@ -2542,7 +2553,10 @@ def _today_loss(state):
 
 
 def trader_on_signal(info, state):
-    """Called once for every new bullish signal that was posted to the channel."""
+    """Called once for every new bullish signal that was posted to the channel.
+    Mohammad + Suhaib 1/1/2027: NO order here any more. The signal only waits (state['rt_wait']); the real buy is placed by
+    trader_on_trigger() when price comes down to ENTRY_ALERT_PCT (0.3%) above ENTRY 1 — the same moment as the channel's
+    'Entry 1' message. Backtest 2022-Nov 2026, $100 per trade, 3 places: +78$ (order at appearance) -> +320$ (order at +0.3%)."""
     if not (TRADING and TRADING_READY) or info['dir'] != 'Bullish': return
     if info.get('strength', 0) < MIN_STRENGTH: return          # only VIP-grade patterns are traded (Suhaib 28/12)
     if (info.get('late_min') or 0) > ENTRY_STALE_MIN: return    # a missed (old) signal is never traded
@@ -2552,60 +2566,237 @@ def trader_on_signal(info, state):
         tg_private(f'ℹ️ {sym}: نموذج بدخول واحد — لا يُتداول آلياً حالياً'); return
     if info.get('bolt'):
         tg_private(f'ℹ️ {sym}: نموذج Lightning Bolt — دخوله مرتبط بالوقت، لا يُتداول آلياً حالياً'); return
+    items = info.get('items') or []
+    with LOCK:
+        state.setdefault('rt_wait', {})[info['key']] = {'sym': sym, 'created': time.time(), 'strength': info.get('strength', 0),
+                                                        'fvg': bool(len(items) > 3 and items[3])}   # strength / FVG when the pattern appeared
+    log(f'[TRADE] {sym} {info.get("tf", "")} {info["name"]}: waiting for price {ENTRY_ALERT_PCT:g}% above ENTRY 1 before buying')
+
+
+_TRIG_LOCK = threading.Lock()
+
+def trader_on_trigger(tr, state, t4_before=False):
+    """Monitor thread: price reached ENTRY 1 x (1 + ENTRY_ALERT_PCT/100) (or fell through it between two checks).
+    Takes the waiting signal (once) and places the buy in a short thread, so the channel monitor never waits for Binance."""
+    with LOCK:
+        w = state.get('rt_wait', {}).pop(tr.get('key'), None)
+    if not w: return False
+    snap = json.loads(json.dumps(tr))
+    threading.Thread(target=_trigger_buy, args=(snap, w, state, t4_before), daemon=True, name='trade-trigger').start()
+    return True
+
+
+def _trigger_buy(tr, w, state, t4_before=False):
+    with _TRIG_LOCK:                                  # one at a time: the seat count is always right
+        try: _trigger_buy_locked(tr, w, state, t4_before)
+        except Exception as e:
+            log(f'trade trigger {tr.get("sym")}: {e!r}'); tg_private(f'⚠️ {tr.get("sym")}: فشل وضع أمر الشراء: {e}')
+
+
+def _trigger_buy_locked(tr, w, state, t4_before=False):
+    sym = tr['sym']; key = tr['key']
+    if not (TRADING and TRADING_READY): return
+    if not TRADING_ON: tg_private(f'⏸ {sym}: السعر وصل منطقة الدخول لكن التداول موقوف من الموقع — لم يتم الدخول'); return
+    if t4_before: tg_private(f'ℹ️ {sym}: وصل الهدف 4 قبل ما ينزل السعر للدخول — لم يتم الدخول'); return
+    if sym not in _filters or _filters[sym]['status'] != 'TRADING': return
+    ok, why = compass_allows(state, w.get('strength', 0), w.get('fvg', False), tr['e1'], tr['targets'][0])
+    if not ok:
+        tg_private(f'🧭 {sym}: لم يتم الدخول — {why}'); log_track('compass_skip', tr, why); return
     with LOCK:
         trades = state.setdefault('trades', {})
-        open_n = sum(1 for t in trades.values() if t['state'] != 'closed')
+        open_n = sum(1 for t in trades.values() if t['state'] != 'closed')     # a waiting buy order holds a place too
         busy = any(t['sym'] == sym and t['state'] != 'closed' for t in trades.values())
-    if sym not in _filters or _filters[sym]['status'] != 'TRADING': return
-    if busy: tg_private(f'ℹ️ {sym}: إشارة جديدة لكن يوجد صفقة مفتوحة على نفس العملة — تم التجاهل'); return
+        dup = key in trades
+    if dup: return
+    if busy: tg_private(f'ℹ️ {sym}: يوجد صفقة مفتوحة على نفس العملة — تم التجاهل'); return
     if open_n >= MAX_OPEN_TRADES: tg_private(f'ℹ️ {sym}: تم الوصول للحد الأقصى ({MAX_OPEN_TRADES}) من الصفقات المفتوحة — تم التجاهل'); return
     if _today_loss(state) >= DAILY_MAX_LOSS_USDT: tg_private(f'ℹ️ {sym}: حد الخسارة اليومي وصل — لا صفقات جديدة اليوم'); return
+    price = float(bapi('GET', '/api/v3/ticker/price', {'symbol': sym}, signed=False)['price'])
+    if price <= tr['sl'] or price >= tr['targets'][3]:
+        tg_private(f'ℹ️ {sym}: السعر الحالي ({price:g}) خارج منطقة الصفقة — تم التجاهل'); return
+    acc = bapi('GET', '/api/v3/account', {'omitZeroBalances': 'true'})
+    usdt = next((float(b['free']) for b in acc['balances'] if b['asset'] == 'USDT'), 0.0)
+    size = TRADE_USDT
+    if TRADE_PCT > 0:                                               # 10% of the capital: free+locked USDT + what the bot's open trades cost
+        tot = next((float(b['free']) + float(b['locked']) for b in acc['balances'] if b['asset'] == 'USDT'), 0.0)
+        with LOCK: inv = sum(t0.get('cost', 0.0) for t0 in state.get('trades', {}).values() if t0['state'] == 'open')
+        size = round((tot + inv) * TRADE_PCT / 100, 2)
+    if usdt < size: tg_private(f'⚠️ {sym}: رصيد USDT ({usdt:.2f}) أقل من {size:g}$ — لم يتم الدخول'); return
+    t = {'key': key, 'sym': sym, 'name': tr['name'], 'e1': tr['e1'], 'e2': tr['e2'], 'sl': tr['sl'],
+         'targets': list(tr['targets']), 'opened': int(time.time() * 1000), 'state': 'pending',
+         'entries': {}, 'order_ids': [], 'oco': [], 'best_tp': 0, 'recovery': False, 'filled_any': False,
+         'last_min': int(time.time() * 1000) - 60_000, 'plan_sig': None, 'mode': TRADE_MODE,
+         'tf': tr.get('tf', '1h'), 'size': size, 'cost': 0.0}
     try:
-        price = float(bapi('GET', '/api/v3/ticker/price', {'symbol': sym}, signed=False)['price'])
-        if price <= info['sl'] or price >= info['targets'][3]:
-            tg_private(f'ℹ️ {sym}: السعر الحالي ({price:g}) خارج منطقة الصفقة — تم التجاهل'); return
-        acc = bapi('GET', '/api/v3/account', {'omitZeroBalances': 'true'})
-        usdt = next((float(b['free']) for b in acc['balances'] if b['asset'] == 'USDT'), 0.0)
-        size = TRADE_USDT
-        if TRADE_PCT > 0:                                               # 10% of the capital: free+locked USDT + what the bot's open trades cost
-            tot = next((float(b['free']) + float(b['locked']) for b in acc['balances'] if b['asset'] == 'USDT'), 0.0)
-            with LOCK: inv = sum(t0.get('cost', 0.0) for t0 in state.get('trades', {}).values() if t0['state'] == 'open')
-            size = round((tot + inv) * TRADE_PCT / 100, 2)
-        if usdt < size: tg_private(f'⚠️ {sym}: رصيد USDT ({usdt:.2f}) أقل من {size:g}$ — لم يتم الدخول'); return
-        t = {'key': info['key'], 'sym': sym, 'name': info['name'], 'e1': info['e1'], 'e2': info['e2'], 'sl': info['sl'],
-             'targets': list(info['targets']), 'opened': int(time.time() * 1000), 'state': 'pending',
-             'entries': {}, 'order_ids': [], 'oco': [], 'best_tp': 0, 'recovery': False, 'filled_any': False,
-             'last_min': int(time.time() * 1000) - 60_000, 'plan_sig': None, 'mode': TRADE_MODE,
-             'tf': info.get('tf', '1h'), 'size': size, 'cost': 0.0}
+        legs = (('e1', tr['e1'], size),) if TRADE_E1_T1 else (('e1', tr['e1'], size / 2), ('e2', tr['e2'], size / 2))
+        for leg, px, usd in legs:
+            qty = fmt_qty(sym, usd / px)
+            if float(qty) * px < _filters[sym]['min_notional'] * 1.02:
+                raise RuntimeError('المبلغ صغير جداً لهذه العملة — زد رأس المال')
+            o = bapi('POST', '/api/v3/order', {'symbol': sym, 'side': 'BUY', 'type': 'LIMIT', 'timeInForce': 'GTC',
+                                               'quantity': qty, 'price': fmt_px(sym, px), 'newOrderRespType': 'RESULT'})
+            t['entries'][leg] = {'id': o['orderId'], 'status': o['status']}; t['order_ids'].append(o['orderId'])
+    except Exception:
+        try: _cancel_entries(t)                                        # never leave half a setup behind
+        except Exception as ex: tg_private(f'⚠️ {sym}: ألغِ أمر الشراء يدوياً من باينانس ({ex})')
+        if t['order_ids']:
+            with LOCK: state['trades'][key] = t                         # keep watching whatever might have filled
+        raise
+    with LOCK: state['trades'][key] = t
+    save_state(state)
+    cp = state.get('compass') or {}
+    ctext = f'\nالبوصلة: {COMPASS_NAMES.get(cp.get("state"), "-")} ({cp.get("ts", 0):+.1f})' if COMPASS_TRADING and cp else ''
+    if TRADE_MODE == 'trail1':
+        tg_private(f'🟦 أمر شراء جديد: {sym} ({tr["name"]}) فريم {tr.get("tf", "")}\nالسعر صار فوق الدخول 1 بـ {ENTRY_ALERT_PCT:g}% — أمر شراء محدد عند الدخول 1: {fmt_px(sym, tr["e1"])} بمبلغ {size:g}$\n'
+                   f'الستوب: إغلاق شمعة {tr.get("tf", "")} تحت {fmt_px(sym, tr["sl"])}\n'
+                   f'بعد كل هدف يرتفع الستوب (1-Target Trailing) — البيع كاملاً عند لمس ستوب التأمين أو عند الهدف 7: {fmt_px(sym, tr["targets"][6])}' + ctext)
+    elif TRADE_E1_T1:
+        tg_private(f'🟦 أمر شراء جديد: {sym} ({tr["name"]}) فريم {tr.get("tf", "")}\nدخول 1 فقط: {fmt_px(sym, tr["e1"])} بمبلغ {size:g}$\n'
+                   f'بيع كامل عند الهدف 1: {fmt_px(sym, tr["targets"][0])} | الستوب: إغلاق شمعة {tr.get("tf", "")} تحت {fmt_px(sym, tr["sl"])}' + ctext)
+    else:
+        tg_private(f'🟦 أوامر شراء جديدة: {sym} ({tr["name"]})\nدخول 1: {fmt_px(sym, tr["e1"])} | دخول 2: {fmt_px(sym, tr["e2"])}\n'
+                   f'الستوب: {fmt_px(sym, tr["sl"])} | المبلغ: {size:g}$' + ctext)
+
+
+# ---------------- Market compass (Suhaib + Mohammad 1/1/2027; research: crypto-data other/harmonic_research 31/12 + 1/1) ----------------
+# compass = BTC % above its EMA200 (1h, last closed hour) + BTC (last closed hour close) % above its EMA20 (1d, last closed day)
+#   >= COMPASS_UP                                              -> 'all'   : every pattern
+#   <  COMPASS_DOWN and median 24h change of the coins <= COMPASS_MEDIAN -> 'panic' : only FVG or strength >= 3
+#   otherwise                                                  -> 'off'   : no new real trade
+# and target 1 at least COMPASS_T1_MIN % above ENTRY 1. REAL trades only: the channel signals are never filtered.
+# Backtest 2022-Nov 2026 (capital in 3 parts): +2844$, worst drop 334$ (no compass: +1237$, drop 758$). Limits found on the same years.
+COMPASS_UP, COMPASS_DOWN, COMPASS_MEDIAN, COMPASS_T1_MIN = 8.0, -6.0, -3.0, 3.0
+COMPASS_NAMES = {'all': '🟢 كل النماذج', 'panic': '🟠 هبوط قوي (FVG أو قوة 3+ فقط)', 'off': '⛔ توقف'}
+COMPASS_EN = {'all': '🟢 ALL PATTERNS', 'panic': '🟠 STRONG DROP (FVG or strength 3+ only)', 'off': '⛔ PAUSE'}
+COMPASS_MEANS = {'all': 'التداول الآلي: يدخل كل النماذج (بشرط الهدف الأول 3% أو أكثر عن الدخول).',
+                 'panic': 'التداول الآلي: يدخل نماذج FVG أو القوة 3 وفوق فقط (بشرط الهدف الأول 3% أو أكثر عن الدخول).',
+                 'off': 'التداول الآلي: لا صفقات جديدة. الصفقات المفتوحة تكمل عادي.'}
+HR_MS, DAY_MS = 3_600_000, 86_400_000
+COMPASS_SYMS = []            # the bot's coins (set at start): the median 24h change is taken over them
+_compass = None
+
+
+def _ema_last(values, n):
+    """EMA seeded with the simple average of the first n values (same as the backtest). None if too short."""
+    if len(values) < n: return None
+    a = 2 / (n + 1); v = sum(values[:n]) / n
+    for x in values[n:]: v = v + a * (x - v)
+    return v
+
+
+def compass_state(ts, m24):
+    if ts is None: return None
+    if ts >= COMPASS_UP: return 'all'
+    if ts < COMPASS_DOWN:
+        if m24 is None: return None                       # unknown: no trade
+        return 'panic' if m24 <= COMPASS_MEDIAN else 'off'
+    return 'off'
+
+
+def compass_values(h1_closes, d1_closes, r24s):
+    """h1_closes: BTC 1h closes up to the last closed hour; d1_closes: BTC 1d closes up to the last closed day;
+    r24s: 24h % change of each coin (last closed hour vs 24 hours before)."""
+    e200 = _ema_last(h1_closes, 200); e20 = _ema_last(d1_closes, 20)
+    if not e200 or not e20: return None
+    c = h1_closes[-1]; e200h = 100 * (c / e200 - 1); e20d = 100 * (c / e20 - 1); ts = e200h + e20d
+    r = sorted(x for x in r24s if x is not None and math.isfinite(x))
+    m24 = None
+    if len(r) >= 20: m24 = r[len(r) // 2] if len(r) % 2 else (r[len(r) // 2 - 1] + r[len(r) // 2]) / 2
+    return {'ts': round(ts, 3), 'e200h': round(e200h, 3), 'e20d': round(e20d, 3), 'm24': None if m24 is None else round(m24, 3),
+            'coins': len(r), 'state': compass_state(ts, m24)}
+
+
+def _closed_closes(sym, interval, step, now_ms, **kw):
+    data = binance('/api/v3/klines', dict(symbol=sym, interval=interval, **kw))
+    return [(int(k[0]), float(k[4])) for k in data if int(k[0]) + step <= now_ms]
+
+
+def _coin_r24(sym, last_open, now_ms):
+    try:
+        rows = dict(_closed_closes(sym, '1h', HR_MS, now_ms, startTime=last_open - 24 * HR_MS, limit=25))
+        a, b = rows.get(last_open), rows.get(last_open - 24 * HR_MS)
+        return 100 * (a / b - 1) if a and b else None
+    except Exception: return None
+
+
+def compass_fetch(now_ms, syms):
+    """One Binance read per hour: BTC 1h x1000, BTC 1d x500, and 25 hourly candles per coin (public data only)."""
+    last_open = (now_ms // HR_MS) * HR_MS - HR_MS
+    h1 = _closed_closes('BTCUSDT', '1h', HR_MS, now_ms, limit=1000)
+    if not h1 or h1[-1][0] != last_open: raise RuntimeError('BTC last closed hour not available yet')
+    d1 = _closed_closes('BTCUSDT', '1d', DAY_MS, now_ms, limit=500)
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(4) as ex: r24 = list(ex.map(lambda s: _coin_r24(s, last_open, now_ms), list(syms)))
+    v = compass_values([c for _, c in h1], [c for _, c in d1], r24)
+    if v is None: raise RuntimeError('not enough BTC candles for the EMAs')
+    v['hour'] = last_open; v['at'] = now_ms
+    return v
+
+
+def compass_allows(state, strength, fvg, e1, t1):
+    """(True, '') when the compass lets a REAL trade in. Compass switched off from the settings -> always True."""
+    if not COMPASS_TRADING: return True, ''
+    cp = state.get('compass') or {}
+    now = int(time.time() * 1000)
+    if not cp.get('state') or now - cp.get('hour', 0) > 3 * HR_MS:
+        return False, 'البوصلة غير محسوبة الآن (ما قدرت أقرأ بيانات السوق) — لا دخول'
+    if 100 * (t1 / e1 - 1) < COMPASS_T1_MIN:
+        return False, f'الهدف الأول أقرب من {COMPASS_T1_MIN:g}% عن الدخول ({100 * (t1 / e1 - 1):.2f}%)'
+    s = cp['state']
+    if s == 'all': return True, ''
+    if s == 'panic' and (fvg or strength >= 3): return True, ''
+    if s == 'panic': return False, f'البوصلة {COMPASS_NAMES[s]} والنموذج بدون FVG وقوته {strength}'
+    return False, f'البوصلة {COMPASS_NAMES[s]} (المؤشر {cp.get("ts", 0):+.1f})'
+
+
+def compass_alert_text(cp, prev):
+    m24 = '-' if cp.get('m24') is None else f'{cp["m24"]:+.2f}%'
+    head = f'🧭 Market Compass: {COMPASS_EN[cp["state"]]}'
+    line2 = (f'بوصلة السوق تغيّرت: {COMPASS_NAMES[cp["state"]]} (كانت: {COMPASS_NAMES[prev]})' if prev in COMPASS_NAMES
+             else f'بوصلة السوق الآن: {COMPASS_NAMES[cp["state"]]}')
+    return '\n'.join([head, line2, '',
+                      f'المؤشر: {cp["ts"]:+.1f} (BTC عن EMA200 ساعة {cp["e200h"]:+.2f}% + عن EMA20 يومي {cp["e20d"]:+.2f}%)',
+                      f'وسيط تغيّر العملات خلال 24 ساعة: {m24}', '',
+                      COMPASS_MEANS[cp['state']], 'إشارات القناة ما تتأثر بالبوصلة — إعدادات القناة قراركم.', '',
+                      time_line(cp['hour'] + HR_MS)])
+
+
+def compass_tick(state, now_ms=None, fetch=None):
+    """Once per closed hour: compute the compass, keep it in state['compass'], and post ONE channel message when its
+    state changes (first ever reading: one message with the current state). Returns the new reading or None."""
+    now_ms = now_ms or int(time.time() * 1000)
+    last_open = (now_ms // HR_MS) * HR_MS - HR_MS
+    old = state.get('compass') or {}
+    if old.get('hour') == last_open: return None
+    cp = (fetch or compass_fetch)(now_ms, COMPASS_SYMS)
+    if not cp.get('state'): log(f'compass {cp} — unknown (median not available)'); return None
+    prev = old.get('state')
+    with LOCK: state['compass'] = cp
+    log(f'COMPASS {cp["state"]} ts {cp["ts"]:+.2f} (EMA200h {cp["e200h"]:+.2f} EMA20d {cp["e20d"]:+.2f}) median24 {cp["m24"]} over {cp["coins"]} coins')
+    if cp['state'] != prev:
+        if COMPASS_ALERTS:
+            mid = tg_send(compass_alert_text(cp, prev), dedupe=True)
+            log(f'COMPASS alert {prev} -> {cp["state"]}: {"sent" if mid else "NOT sent"}')
+        with LOCK: state.setdefault('compass_log', []).append([cp['hour'], prev, cp['state'], cp['ts'], cp['m24']])
+        state['compass_log'] = state['compass_log'][-500:]
+    save_state(state)
+    return cp
+
+
+def compass_loop(state):
+    while True:
+        if not is_current(): return
         try:
-            legs = (('e1', info['e1'], size),) if TRADE_E1_T1 else (('e1', info['e1'], size / 2), ('e2', info['e2'], size / 2))
-            for leg, px, usd in legs:
-                qty = fmt_qty(sym, usd / px)
-                if float(qty) * px < _filters[sym]['min_notional'] * 1.02:
-                    raise RuntimeError('المبلغ صغير جداً لهذه العملة — زد رأس المال')
-                o = bapi('POST', '/api/v3/order', {'symbol': sym, 'side': 'BUY', 'type': 'LIMIT', 'timeInForce': 'GTC',
-                                                   'quantity': qty, 'price': fmt_px(sym, px), 'newOrderRespType': 'RESULT'})
-                t['entries'][leg] = {'id': o['orderId'], 'status': o['status']}; t['order_ids'].append(o['orderId'])
-        except Exception:
-            try: _cancel_entries(t)                                        # never leave half a setup behind
-            except Exception as ex: tg_private(f'⚠️ {sym}: ألغِ أمر الشراء يدوياً من باينانس ({ex})')
-            if t['order_ids']:
-                with LOCK: state['trades'][info['key']] = t                 # keep watching whatever might have filled
-            raise
-        with LOCK: state['trades'][info['key']] = t
-        save_state(state)
-        if TRADE_MODE == 'trail1':
-            tg_private(f'🟦 أمر شراء جديد: {sym} ({info["name"]}) فريم {info.get("tf", "")}\nدخول 1 فقط: {fmt_px(sym, info["e1"])} بمبلغ {size:g}$\n'
-                       f'الستوب: إغلاق شمعة {info.get("tf", "")} تحت {fmt_px(sym, info["sl"])}\n'
-                       f'بعد كل هدف يرتفع الستوب (1-Target Trailing) — البيع كاملاً عند لمس ستوب التأمين أو عند الهدف 7: {fmt_px(sym, info["targets"][6])}')
-        elif TRADE_E1_T1:
-            tg_private(f'🟦 أمر شراء جديد: {sym} ({info["name"]}) فريم {info.get("tf", "")}\nدخول 1 فقط: {fmt_px(sym, info["e1"])} بمبلغ {size:g}$\n'
-                       f'بيع كامل عند الهدف 1: {fmt_px(sym, info["targets"][0])} | الستوب: إغلاق شمعة {info.get("tf", "")} تحت {fmt_px(sym, info["sl"])}')
-        else:
-            tg_private(f'🟦 أوامر شراء جديدة: {sym} ({info["name"]})\nدخول 1: {fmt_px(sym, info["e1"])} | دخول 2: {fmt_px(sym, info["e2"])}\n'
-                       f'الستوب: {fmt_px(sym, info["sl"])} | المبلغ: {size:g}$')
-    except Exception as e:
-        tg_private(f'⚠️ {sym}: فشل وضع أوامر الشراء: {e}')
+            if (time.time() * 1000) % HR_MS > 20_000 and (COMPASS_TRADING or COMPASS_ALERTS): compass_tick(state)
+        except Exception as e: log(f'compass: {e!r} (trying again in a minute)')
+        time.sleep(60)
+
+
+def ensure_compass(state):
+    global _compass
+    if _compass is None or not _compass.is_alive():
+        _compass = threading.Thread(target=compass_loop, args=(state,), daemon=True, name='compass')
+        _compass.start(); log('Market compass running')
 
 
 def _cancel_entries(t):
@@ -3200,8 +3391,10 @@ def run_bot(first=True):
         tg_private(f'✅ بوت الهارمونيك V55 يعمل الآن\nالفريمات: {", ".join(TIMEFRAMES)} | عدد العملات: {len(ticks)}\n'
                    f'النماذج الاستباقية بأي قوة | Entry 1 للقوة {MIN_STRENGTH}+ ثم بدون متابعة | الستوب {MIN_STOP_LOSS:g}%–{MAX_STOP_LOSS:g}% | RRR {MINIMUM_RRR} | {PROSPECTIVE_INVALIDATION} | Threshold {PROSPECTIVE_THRESHOLD:g}')
     TRADING_READY = trading_startup_check()
+    COMPASS_SYMS[:] = list(ticks)
     ensure_trader(state)
     ensure_monitor(state)
+    ensure_compass(state)
     OVERRIDES.update(state.get('overrides') or {})
     if OVERRIDES: refresh_remote_settings(force=True)
     ensure_admin(state)
@@ -3228,7 +3421,7 @@ def run_bot(first=True):
             step = min(TF_MS[tf] for tf in tfs)
             wake = (now_ms // step + 1) * step + 4000
             while time.time() * 1000 < wake:
-                ensure_monitor(state); ensure_trader(state); ensure_admin(state)
+                ensure_monitor(state); ensure_trader(state); ensure_admin(state); ensure_compass(state)
                 if RESCAN_REQ[0] > 0:                          # settings saved: search the missed-signal window again
                     h = RESCAN_REQ[0]; RESCAN_REQ[0] = 0
                     log(f'Settings saved: searching missed signals of the last {h:g} h')
@@ -3237,7 +3430,7 @@ def run_bot(first=True):
                 time.sleep(max(1, min(30, (wake - time.time() * 1000) / 1000)))
             continue
         if time.time() - last_info > 12 * 3600:
-            try: ticks = symbols_and_ticks(); last_info = time.time()
+            try: ticks = symbols_and_ticks(); last_info = time.time(); COMPASS_SYMS[:] = list(ticks)
             except Exception as e: log(f'exchangeInfo refresh failed: {e}')
         bars = {tf: max(1, min(12, int((bound[tf] - last_done[tf]) // TF_MS[tf]))) if tf in last_done else 1 for tf in due}
         try: run_cycle(due, ticks, state, bars=bars)
